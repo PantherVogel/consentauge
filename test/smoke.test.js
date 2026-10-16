@@ -44,6 +44,59 @@ test('eine Navigation mit Datenschutz- und Tracking-Text ist kein Cookie-Banner'
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 
+test('Banner erscheint erst nach Scrollen und der vollständige Dialog wird geprüft', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
+  const page = `<!doctype html><html lang="de"><head><title>Scroll-Banner</title><style>
+    body{min-height:2400px}.brlbs-cmpnt-dialog{display:none;position:fixed;top:12%;left:30%;width:40%;padding:20px;background:white;z-index:20;box-shadow:0 0 0 100vmax #0008}
+    .brlbs-cmpnt-dialog button{padding:10px;margin:5px}.brlbs-cmpnt-consent-list{margin:20px 0}
+  </style></head><body><main><h1>Inhalt</h1></main><div class="brlbs-cmpnt-dialog"><h2>Datenschutz-Präferenz</h2><p>Wir verwenden Cookies und bitten um Ihre Einwilligung.</p>
+    <ul class="brlbs-cmpnt-consent-list"><li>Statistiken <button>on</button></li><li>Marketing <button>on</button></li></ul>
+    <button id="accept">Ich akzeptiere alle</button><button id="reject">Nur essenzielle Cookies akzeptieren</button>
+    <a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a></div>
+  <script>const dialog=document.querySelector('.brlbs-cmpnt-dialog');function update(){dialog.style.display=scrollY>350&&!localStorage.getItem('choice')?'block':'none'}
+    addEventListener('scroll',update);document.querySelector('#accept').onclick=()=>{localStorage.setItem('choice','accept');update()};
+    document.querySelector('#reject').onclick=()=>{localStorage.setItem('choice','reject');update()};update();</script></body></html>`;
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(page); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
+    const checks = Object.fromEntries(result.checks.map(check => [check.id, check]));
+    assert.equal(checks.banner.status, 'pass');
+    assert.match(checks.banner.evidence, /nach Scrollen/);
+    assert.equal(checks.buttons.status, 'pass');
+    assert.equal(checks.parity.status, 'pass');
+    assert.equal(checks.legalLinks.status, 'pass');
+    assert.match(result.bannerText, /Datenschutz-Präferenz/);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('Borlabs-Service-Tab und aufklappbare Cookie-Details werden erkannt', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
+  const page = `<!doctype html><html lang="de"><head><title>Borlabs-Listen</title><style>
+    body{min-height:1500px}.brlbs-cmpnt-dialog{position:fixed;inset:10% 25%;background:white;padding:20px;z-index:20}.brlbs-cmpnt-dialog-details,.services,.service-info{display:none}
+    .brlbs-cmpnt-dialog-details.open,.services.open,.service-info.open{display:block}.brlbs-cmpnt-dialog button,.brlbs-cmpnt-dialog a[role="button"]{padding:12px}
+  </style></head><body><div class="brlbs-cmpnt-dialog"><h2>Datenschutz-Präferenz</h2><p>Wir verwenden Cookies und bitten um Ihre Einwilligung.</p>
+    <button id="accept">Ich akzeptiere alle</button><button id="reject">Nur essenzielle Cookies akzeptieren</button>
+    <button id="preferences">Individuelle Datenschutz-Präferenzen</button>
+    <div class="brlbs-cmpnt-dialog-details"><h3>Datenschutz-Präferenz</h3><div class="brlbs-cmpnt-tab-bar">
+      <button class="brlbs-cmpnt-tab brlbs-cmpnt-tab-active">Service-Gruppen</button><button id="services-tab" class="brlbs-cmpnt-tab brlbs-cmpnt-tab-inactive">Services</button>
+    </div><div class="services"><article data-borlabs-service-id="example"><h2>Beispiel Service</h2><a class="brlbs-cmpnt-accordion-toggle" role="button" tabindex="0">Informationen anzeigen</a>
+      <div class="service-info"><dl><div><dt>Name:</dt><dd>example_cookie</dd></div></dl></div></article></div></div>
+  </div><script>
+    document.querySelector('#preferences').onclick=()=>document.querySelector('.brlbs-cmpnt-dialog-details').classList.add('open');
+    document.querySelector('#services-tab').onclick=()=>{document.querySelector('#services-tab').classList.replace('brlbs-cmpnt-tab-inactive','brlbs-cmpnt-tab-active');document.querySelector('.services').classList.add('open')};
+    document.querySelector('.brlbs-cmpnt-accordion-toggle').onclick=()=>{document.querySelector('.service-info').classList.add('open');document.querySelector('.brlbs-cmpnt-accordion-toggle').textContent='Informationen ausblenden'};
+    document.querySelector('#accept').onclick=()=>{localStorage.setItem('choice','accept');document.querySelector('.brlbs-cmpnt-dialog').remove()};
+    document.querySelector('#reject').onclick=()=>{localStorage.setItem('choice','reject');document.querySelector('.brlbs-cmpnt-dialog').remove()};
+  </script></body></html>`;
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(page); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
+    const disclosure = result.checks.find(check => check.id === 'disclosure');
+    assert.equal(disclosure.status, 'pass');
+    assert.match(disclosure.evidence, /Cookie-Namen mit 1 Eintrag.*Services mit 1 Eintrag/);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
 test('Banner und Rechtstext-Links im Shadow-DOM werden erkannt', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
   const shadowHtml = `<!doctype html><html lang="de"><head><title>Shadow CMP</title><style>body{min-height:1200px}footer{margin-top:1000px}</style></head><body><header><a href="/impressum" style="display:none">Impressum</a></header><main>Inhalt</main><footer><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a></footer><aside id="usercentrics-cmp-ui"></aside><script>
 const root=document.querySelector('aside').attachShadow({mode:'open'});
