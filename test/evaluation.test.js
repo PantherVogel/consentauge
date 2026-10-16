@@ -31,7 +31,10 @@ test('bekannte Marketing-Skripte werden als Skriptabrufe und nicht als Tracking-
     legalViews: {}, interaction: false });
   const tracker = checks.find(item => item.id === 'trackers');
   assert.equal(tracker.status, 'fail');
-  assert.match(tracker.evidence, /Skripte vor Zustimmung geladen/);
+  assert.match(tracker.evidence, /Microsoft Advertising UET — Skript geladen/);
+  assert.match(tracker.evidence, /Klaviyo — Skript geladen/);
+  assert.match(tracker.evidence, /ABlyft — Skript geladen/);
+  assert.doesNotMatch(tracker.evidence, /https?:\/\//);
   assert.match(tracker.evidence, /keinen gesendeten Tracking-Event/);
 });
 
@@ -42,7 +45,7 @@ test('Unbekannte externe Hosts ergeben eine manuelle Prüfung statt eines grüne
     initialRequests: requests, legalViews: {}, interaction: false });
   const tracker = checks.find(item => item.id === 'trackers');
   assert.equal(tracker.status, 'unknown');
-  assert.match(tracker.evidence, /fonts.googleapis.com/);
+  assert.match(tracker.evidence, /1 weitere externe Verbindung ohne eindeutige Dienstzuordnung/);
 });
 
 test('Bot-Schutz wird als blockierter Scan statt als CMP-Verstoß erkannt', () => {
@@ -67,7 +70,8 @@ test('neun Kriterien trennen Auffälligkeit und manuelle Nachprüfung', () => {
   const status = Object.fromEntries(checks.map(c => [c.id, c.status]));
   assert.equal(status.trackers, 'fail');
   assert.equal(status.buttons, 'pass');
-  assert.equal(status.parity, 'unknown');
+  assert.equal(status.parity, 'fail');
+  assert.match(checks.find(c => c.id === 'parity').evidence, /deutlich stärker farbig hervorgehoben/);
   assert.equal(status.legalLinks, 'fail');
   assert.equal(status.legalViews, 'unknown');
   assert.equal(status.granularity, 'pass');
@@ -98,5 +102,24 @@ test('nicht geladenes CMP macht scheinbare Netzwerk- und Zugänglichkeitsbefunde
   });
   assert.ok(checks.every(check => check.status === 'unknown'));
   assert.match(checks.find(check => check.id === 'withdrawal').evidence, /Cookie Einstellungen/);
-  assert.match(checks.find(check => check.id === 'trackers').evidence, /analytics.tiktok.com/);
+  assert.match(checks.find(check => check.id === 'trackers').evidence, /TikTok — Tracking-Anfrage/);
+});
+
+test('Drittanbieter-Ausgabe listet alle erkannten Dienste ohne Quelladressen', () => {
+  const requests = [
+    'https://www.google-analytics.com/g/collect?v=2',
+    'https://www.facebook.com/tr?id=123',
+    'https://www.googleadservices.com/pagead/conversion/1/',
+    'https://bat.bing.com/bat.js',
+    'https://static.klaviyo.com/onsite/js/ABC/klaviyo.js',
+    'https://cdn.ablyft.com/s/85183267.js',
+    'https://collector.api.adtribute.io/client.js'
+  ];
+  const tracker = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://example.org' },
+    initialRequests: requests, legalViews: {}, interaction: false }).find(check => check.id === 'trackers');
+  assert.equal(tracker.status, 'fail');
+  for (const name of ['Google Analytics', 'Meta/Facebook', 'Google Ads', 'Microsoft Advertising UET', 'Klaviyo', 'ABlyft', 'Adtribute']) {
+    assert.ok(tracker.evidence.includes(`• ${name} —`));
+  }
+  assert.doesNotMatch(tracker.evidence, /https?:\/\/|\.com\//);
 });

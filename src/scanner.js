@@ -273,6 +273,19 @@ const DISCLOSURE_SCRIPT = `(() => {
     return items;
   }
   const nodes = all(document);
+  const cookieYes = nodes.find(el => el.matches('.cky-modal-open') && visible(el));
+  if (cookieYes) {
+    const categories = all(cookieYes).filter(el => el.matches('.cky-accordion-btn') && visible(el));
+    const cookies = all(cookieYes).filter(el => el.matches('.cky-cookie-des-table') && visible(el))
+      .map(el => [...el.querySelectorAll('li')].find(li => /^cookie$/i.test((li.firstElementChild?.innerText || '').trim()))?.lastElementChild?.innerText?.trim())
+      .filter(Boolean);
+    const target = categories.find(el => el.getAttribute('aria-expanded') !== 'true');
+    target?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const r = target?.getBoundingClientRect();
+    return { serviceCount: categories.length, cookieCount: new Set(cookies).size,
+      serviceKind: 'Kategorien/Zwecke', cookieKind: 'Cookie-Namen', panelFound: true,
+      target: r ? { text: (target.innerText || '').trim().slice(0, 80), rect: { x:r.x, y:r.y, width:r.width, height:r.height } } : null };
+  }
   const roots = nodes.filter(el => !el.matches('html,body') && el.matches('dialog[open],[role="dialog"],[id*="cookie" i],[class*="cookie" i],[id*="consent" i],[class*="consent" i],#ccm-control-panel,#ccm-details'))
     .filter(el => visible(el) && (/cookie|consent|datenschutz|privacy|einwilligung/i.test((el.innerText || '').slice(0, 2000)) || el.matches('#ccm-control-panel,#ccm-details')))
     .sort((a,b) => {
@@ -410,6 +423,32 @@ function thirdPartyHosts(requests, pageUrl) {
   return [...found];
 }
 
+function backgroundTone(value) {
+  const values = String(value || '').match(/[\d.]+/g)?.map(Number) || [];
+  if (values.length < 3) return null;
+  const [red, green, blue] = values;
+  const alpha = values.length > 3 ? values[3] : 1;
+  const lightness = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255;
+  return { alpha, lightness };
+}
+
+function buttonParity(accept, reject) {
+  const area = reject.rect.width * reject.rect.height / Math.max(1, accept.rect.width * accept.rect.height);
+  const font = reject.fontSize / Math.max(1, accept.fontSize);
+  const acceptTone = backgroundTone(accept.background), rejectTone = backgroundTone(reject.background);
+  const strongFillDifference = acceptTone && rejectTone && (
+    (acceptTone.alpha > .9 && acceptTone.lightness < .7 &&
+      (rejectTone.alpha < .2 || (rejectTone.alpha > .9 && rejectTone.lightness > .9))) ||
+    (acceptTone.alpha > .9 && rejectTone.alpha > .9 && Math.abs(acceptTone.lightness - rejectTone.lightness) > .45)
+  );
+  const sameFill = accept.background === reject.background;
+  const status = area < .55 || font < .8 || reject.opacity < .65 || strongFillDifference ? 'fail' :
+    area >= .85 && font >= .95 && reject.opacity >= .9 && sameFill ? 'pass' : 'unknown';
+  const styling = strongFillDifference ? 'Akzeptieren ist deutlich stärker farbig hervorgehoben.' :
+    sameFill ? 'Gleiche Hintergrundfarbe.' : 'Gestaltungsunterschied nicht eindeutig; manuell prüfen.';
+  return { status, evidence: `Ablehnen gegenüber Akzeptieren: ${Math.round(area * 100)} % Fläche, ${Math.round(font * 100)} % Schriftgröße. ${styling}` };
+}
+
 function challengeReason(snapshot, documentStatus) {
   if (snapshot.banner) return '';
   const title = snapshot.pageTitle || '';
@@ -521,13 +560,14 @@ function evaluateChecks({ snapshot, initialRequests, settings, settingsOpenedVia
   const externalHosts = thirdPartyHosts(initialRequests, snapshot.finalUrl);
   const cmpUnobserved = !snapshot.banner && (snapshot.cmpHint || snapshot.frameHint);
   const checks = [];
-  const trackingDetail = tracking.slice(0, 4).map(item => `${item.provider} (${item.endpoint})`).join(', ');
-  const scriptDetail = scriptLoads.slice(0, 5).map(item => `${item.provider} (${item.endpoint})`).join(', ');
-  const trackingEvidence = [tracking.length ? `Tracking-Anfragen vor Zustimmung: ${trackingDetail}.` : '', scriptLoads.length ? `Tracking-/Marketing-Skripte vor Zustimmung geladen: ${scriptDetail}. Ein Skriptabruf belegt für sich allein keinen gesendeten Tracking-Event.` : ''].filter(Boolean).join(' ');
+  const observedServices = new Map();
+  for (const item of tracking) observedServices.set(item.provider, 'Tracking-Anfrage');
+  for (const item of scriptLoads) if (!observedServices.has(item.provider)) observedServices.set(item.provider, 'Skript geladen');
+  const trackingEvidence = observedServices.size ? `Vor Zustimmung erkannte Dienste:\n${[...observedServices].map(([name, type]) => `• ${name} — ${type}`).join('\n')}${scriptLoads.length ? '\nEin Skriptabruf belegt für sich allein keinen gesendeten Tracking-Event.' : ''}` : '';
   const otherHosts = externalHosts.filter(host => !tracking.some(item => new URL(item.endpoint).hostname === host) && !scriptLoads.some(item => new URL(item.endpoint).hostname === host));
-  const externalEvidence = otherHosts.length ? `Weitere externe Hosts vor Zustimmung: ${otherHosts.slice(0, 5).join(', ')}${otherHosts.length > 5 ? ` und ${otherHosts.length - 5} weitere` : ''}. Art und Zweck dieser Anfragen müssen geprüft werden.` : '';
+  const externalEvidence = otherHosts.length ? `${otherHosts.length} weitere externe Verbindung${otherHosts.length === 1 ? '' : 'en'} ohne eindeutige Dienstzuordnung; Art und Zweck müssen geprüft werden.` : '';
   checks.push(check('trackers', 'Drittanbieter vor Zustimmung', cmpUnobserved ? 'unknown' : tracking.length || scriptLoads.length ? 'fail' : otherHosts.length ? 'unknown' : 'pass',
-    cmpUnobserved ? `CMP im Test-Browser nicht sichtbar; ${trackingEvidence || externalEvidence || 'keine bekannten Tracking-Anfragen oder -Skripte erfasst'}. Verhalten mit sichtbarem Banner manuell prüfen.` : trackingEvidence || externalEvidence || 'Keine externen Hosts oder bekannten Tracking-Anfragen im Beobachtungsfenster erkannt.'));
+    cmpUnobserved ? `CMP im Test-Browser nicht sichtbar; ${trackingEvidence || externalEvidence || 'keine bekannten Tracking-Anfragen oder -Skripte erfasst'}. Verhalten mit sichtbarem Banner manuell prüfen.` : [trackingEvidence, externalEvidence].filter(Boolean).join('\n') || 'Keine externen Hosts oder bekannten Tracking-Anfragen im Beobachtungsfenster erkannt.'));
   checks.push(check('banner', 'Consent-Banner vorhanden', snapshot.banner ? 'pass' : cmpUnobserved ? 'unknown' : 'fail', snapshot.banner ? `Sichtbares Banner: ${snapshot.element.tag.toLowerCase()}${snapshot.element.id ? `#${snapshot.element.id}` : ''}.` : cmpUnobserved ? 'CMP-Code erkannt, aber kein sichtbares Banner im Test-Browser; manuell prüfen.' : 'Kein sichtbares Consent-Banner erkannt.'));
   let buttonsStatus = 'unknown', buttonsEvidence = 'Interaktive Prüfung deaktiviert.';
   if (!snapshot.banner || !snapshot.accept || !snapshot.reject) {
@@ -540,12 +580,9 @@ function evaluateChecks({ snapshot, initialRequests, settings, settingsOpenedVia
   checks.push(check('buttons', 'Akzeptieren und Ablehnen funktionieren', buttonsStatus, buttonsEvidence));
   let parity = 'unknown', parityEvidence = 'Beide Schaltflächen müssen sichtbar sein.';
   if (snapshot.accept && snapshot.reject) {
-    const a = snapshot.accept, r = snapshot.reject;
-    const area = r.rect.width * r.rect.height / Math.max(1, a.rect.width * a.rect.height);
-    const font = r.fontSize / Math.max(1, a.fontSize);
-    const sameFill = a.background === r.background;
-    parity = area < .55 || font < .8 || r.opacity < .65 ? 'fail' : area >= .85 && font >= .95 && r.opacity >= .9 && sameFill ? 'pass' : 'unknown';
-    parityEvidence = `Ablehnen gegenüber Akzeptieren: ${Math.round(area * 100)} % Fläche, ${Math.round(font * 100)} % Schriftgröße. ${sameFill ? 'Gleiche Hintergrundfarbe.' : 'Unterschiedliche Gestaltung; manuell prüfen.'}`;
+    const result = buttonParity(snapshot.accept, snapshot.reject);
+    parity = result.status;
+    parityEvidence = result.evidence;
   }
   checks.push(check('parity', 'Buttons gleichwertig gestaltet', parity, parityEvidence));
   const disclosed = disclosureProbe?.serviceCount > 0 && disclosureProbe?.cookieCount > 0;
@@ -623,23 +660,19 @@ async function scanSite(url, { interaction = true, signal } = {}) {
           currentDisclosure = await evaluate(cdp, DISCLOSURE_SCRIPT);
           if (currentSettings?.categoryCount || currentSettings?.serviceCount || currentDisclosure?.target) break;
         }
-        if (currentDisclosure?.target) {
-          let clickedList = false;
-          for (let attempt = 0; attempt < 4 && !clickedList; attempt++) {
-            await delay(350, undefined, { signal });
-            const ready = await evaluate(cdp, DISCLOSURE_SCRIPT);
-            clickedList = await clickRect(cdp, ready?.target?.rect);
-          }
-          if (clickedList) {
-            let openedList = null;
-            for (let attempt = 0; attempt < 4; attempt++) {
-              await delay(400, undefined, { signal });
-              openedList = await evaluate(cdp, DISCLOSURE_SCRIPT);
-              if ((openedList?.cookieCount || 0) > currentDisclosure.cookieCount || (openedList?.serviceCount || 0) > currentDisclosure.serviceCount) break;
-            }
-            currentDisclosure = { panelFound: true, cookieCount: Math.max(currentDisclosure.cookieCount, openedList?.cookieCount || 0), serviceCount: Math.max(currentDisclosure.serviceCount, openedList?.serviceCount || 0),
-              cookieKind: currentDisclosure.cookieCount ? currentDisclosure.cookieKind : openedList?.cookieKind, serviceKind: currentDisclosure.serviceCount ? currentDisclosure.serviceKind : openedList?.serviceKind };
-          }
+        const openedTargets = new Set();
+        for (let opened = 0; opened < 8 && currentDisclosure?.target && (!currentDisclosure.cookieCount || !currentDisclosure.serviceCount); opened++) {
+          const target = currentDisclosure.target;
+          if (openedTargets.has(target.text)) break;
+          openedTargets.add(target.text);
+          if (!await clickRect(cdp, target.rect)) break;
+          await delay(450, undefined, { signal });
+          const openedList = await evaluate(cdp, DISCLOSURE_SCRIPT);
+          currentDisclosure = { ...openedList,
+            cookieCount: Math.max(currentDisclosure.cookieCount || 0, openedList?.cookieCount || 0),
+            serviceCount: Math.max(currentDisclosure.serviceCount || 0, openedList?.serviceCount || 0),
+            cookieKind: currentDisclosure.cookieKind || openedList?.cookieKind,
+            serviceKind: currentDisclosure.serviceKind || openedList?.serviceKind };
         }
         if ((currentSettings?.categoryCount || 0) + (currentSettings?.serviceCount || 0) > (settings?.categoryCount || 0) + (settings?.serviceCount || 0)) {
           settings = currentSettings;

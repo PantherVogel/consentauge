@@ -109,6 +109,33 @@ test('zweiter Layer mit Zweck- und Partnerliste', { skip: !browserPath() || proc
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 
+test('CookieYes-Kategorien werden bis zu einer sichtbaren Cookie-Liste aufgeklappt', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
+  const page = `<!doctype html><html lang="de"><head><title>CookieYes-Dialog</title><style>
+    .cookie-banner{position:fixed;bottom:0;left:0;right:0;background:white;padding:20px;z-index:10}.cookie-banner button{padding:12px;margin:5px}
+    .cky-modal{display:none;position:fixed;inset:12% 24%;background:white;padding:24px;z-index:20;overflow:auto}.cky-modal-open{display:block}
+    .cky-accordion-body{display:none}.cky-accordion-btn[aria-expanded="true"]~.cky-accordion-body{display:block}
+    .cky-cookie-des-table{display:block}
+  </style></head><body><div class="cookie-banner"><h2>Cookie Einwilligung</h2><p>Bitte treffen Sie eine Entscheidung.</p><button id="accept">Alle akzeptieren</button><button id="reject">Alle ablehnen</button><button id="manage">Anpassen</button></div>
+  <div class="cky-modal"><div class="cky-preference-center"><h2>Einwilligungseinstellungen</h2>
+    <div class="cky-accordion"><button class="cky-accordion-btn" aria-expanded="false">Necessary</button><div class="cky-accordion-body"><p>Keine Cookies zum Anzeigen.</p></div></div>
+    <div class="cky-accordion"><button class="cky-accordion-btn" aria-expanded="false">Analytics</button><div class="cky-accordion-body"><ul class="cky-cookie-des-table"><li><div>Cookie</div><div>_fbp</div></li><li><div>Dauer</div><div>3 months</div></li></ul></div></div>
+    <div class="cky-accordion"><button class="cky-accordion-btn" aria-expanded="false">Marketing</button><div class="cky-accordion-body"><p>Keine Cookies zum Anzeigen.</p></div></div>
+  </div></div><script>
+    document.querySelector('#manage').onclick=()=>document.querySelector('.cky-modal').classList.add('cky-modal-open');
+    document.querySelectorAll('.cky-accordion-btn').forEach(button=>button.onclick=()=>button.setAttribute('aria-expanded','true'));
+    document.querySelector('#accept').onclick=()=>document.querySelector('.cookie-banner').remove();
+    document.querySelector('#reject').onclick=()=>document.querySelector('.cookie-banner').remove();
+  </script></body></html>`;
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(page); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
+    const disclosure = result.checks.find(check => check.id === 'disclosure');
+    assert.equal(disclosure.status, 'pass');
+    assert.match(disclosure.evidence, /Cookie-Namen.*Kategorien\/Zwecke/);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
 test('prüft auch allgemein beschriftete Banner-Buttons und erkennt Kategorieauswahl im zweiten Layer', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
   const page = `<!doctype html><html lang="de"><head><style>
   .cookie-banner{position:fixed;inset:20% 25%;background:white;z-index:20;padding:25px}.cookie-banner button{padding:12px}.cookie-details{display:none;position:fixed;inset:15% 20%;background:white;z-index:30;padding:25px}
