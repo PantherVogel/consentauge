@@ -1,0 +1,3 @@
+URL;Unternehmen;Branche;Unternehmensgröße;Umsatz
+http://127.0.0.1:4387/demo-cmp.html;Demo: vollständiger Banner;Lokaler Test;;
+http://127.0.0.1:4387/demo-cmp-fehler.html;Demo: fehlende Funktionen;Lokaler Test;;

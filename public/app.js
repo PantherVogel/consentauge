@@ -1,0 +1,197 @@
+const $ = selector => document.querySelector(selector);
+const $$ = selector => [...document.querySelectorAll(selector)];
+let state = { sites: [], exclusions: [], runs: [], capabilities: {} };
+let currentView = 'overview';
+let currentSource = 'wikidata';
+let selected = new Set();
+let activeDetail = null;
+let busy = false;
+let toastTimer;
+
+function esc(value) { return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
+function host(url) { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; } }
+function shortDate(value) { return value ? new Date(value).toLocaleDateString('de-AT', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '–'; }
+function toast(message, error = false) { const el = $('#toast'); el.textContent = message; el.classList.toggle('error', error); el.classList.remove('hidden'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.add('hidden'), 4500); }
+async function api(path, data) {
+  const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {}) });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Anfrage fehlgeschlagen.');
+  return result;
+}
+async function refresh(silent = false) {
+  try { const response = await fetch('/api/state', { cache: 'no-store' }); state = await response.json(); render(); }
+  catch (error) { if (!silent) toast(error.message, true); }
+}
+function go(view) {
+  currentView = view;
+  $$('.view').forEach(el => el.classList.toggle('active', el.id === `view-${view}`));
+  $$('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.view === view));
+  $('#crumb').textContent = { overview: 'Übersicht', sites: 'Webseiten', discover: 'Webseiten finden', exclusions: 'Negativliste' }[view];
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+function siteStatus(site) {
+  if (site.excluded) return 'excluded';
+  return site.status || 'pending';
+}
+function statusLabel(status) { return { pending: 'Ausstehend', complete: 'Geprüft', error: 'Fehler', scanning: 'Läuft …', excluded: 'Ausgeschlossen' }[status] || status; }
+const CRITERIA = ['trackers', 'banner', 'buttons', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal'];
+function resultCells(site) {
+  return CRITERIA.map(id => {
+    const check = site.result?.checks?.find(c => c.id === id);
+    const status = check?.status || 'unknown';
+    const symbol = status === 'pass' ? '✓' : status === 'fail' ? '×' : '·';
+    return `<td class="criterion-cell"><span class="result-dot ${status}" title="${esc(check?.label || id)}: ${esc(check?.evidence || 'Noch nicht geprüft')}">${symbol}</span></td>`;
+  }).join('');
+}
+function currentFilters() { return { industry: $('#industryFilter').value, size: $('#sizeFilter').value, revenue: $('#revenueFilter').value }; }
+function filteredSites() {
+  const query = $('#siteSearch').value.toLowerCase().trim();
+  const status = $('#statusFilter').value;
+  const filters = currentFilters();
+  return state.sites.filter(site => {
+    if (query && !`${site.url} ${site.name} ${site.industry}`.toLowerCase().includes(query)) return false;
+    if (status && siteStatus(site) !== status) return false;
+    if (filters.industry && !site.industry.toLowerCase().includes(filters.industry.toLowerCase())) return false;
+    if (filters.size && !site.size.toLowerCase().includes(filters.size.toLowerCase())) return false;
+    if (filters.revenue && !site.revenue.toLowerCase().includes(filters.revenue.toLowerCase())) return false;
+    return true;
+  });
+}
+function fillFilter(id, values, label) {
+  const el = $(id), current = el.value;
+  const items = [...new Set(values.filter(Boolean))].sort((a,b) => a.localeCompare(b, 'de'));
+  el.innerHTML = `<option value="">${esc(label)}</option>${items.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('')}`;
+  el.value = current;
+}
+function renderTable() {
+  fillFilter('#industryFilter', state.sites.map(s => s.industry), 'Alle Branchen');
+  fillFilter('#sizeFilter', state.sites.map(s => s.size), 'Alle Größen');
+  fillFilter('#revenueFilter', state.sites.map(s => s.revenue), 'Alle Umsätze');
+  const sites = filteredSites();
+  $('#resultCount').textContent = state.sites.length;
+  $('#tableFooter').textContent = `${sites.length} von ${state.sites.length} Webseiten · ${selected.size} ausgewählt`;
+  $('#tableEmpty').classList.toggle('hidden', !!sites.length);
+  $('.table-wrap').classList.toggle('hidden', !sites.length);
+  $('#selectAll').checked = sites.length > 0 && sites.every(s => selected.has(s.id));
+  $('#sitesTable').innerHTML = sites.map(site => {
+    const status = siteStatus(site);
+    const name = site.name || host(site.url);
+    return `<tr><td class="select-cell"><input type="checkbox" data-select="${esc(site.id)}" ${selected.has(site.id) ? 'checked' : ''} aria-label="${esc(name)} auswählen"></td><td><div class="site-cell"><div class="site-avatar">${esc(host(site.url).charAt(0).toUpperCase())}</div><div class="site-main"><strong>${esc(name)}</strong><span>${esc(host(site.url))}</span></div></div></td><td class="industry-cell" title="${esc(site.industry || 'Unbekannt')}">${esc(site.industry || 'Unbekannt')}</td><td><span class="status-pill ${status}">${statusLabel(status)}</span></td>${resultCells(site)}<td>${shortDate(site.result?.checkedAt)}</td><td><div class="row-actions"><button class="icon-button" data-detail="${esc(site.id)}" title="Details ansehen">›</button><button class="icon-button" data-delete="${esc(site.id)}" title="Entfernen" style="font-size:15px">×</button></div></td></tr>`;
+  }).join('');
+}
+function renderOverview() {
+  const checked = state.sites.filter(s => s.status === 'complete');
+  const issues = checked.filter(s => s.result?.checks?.some(c => c.status === 'fail'));
+  $('#metricSites').textContent = state.sites.length;
+  $('#metricScanned').textContent = checked.length;
+  $('#metricIssues').textContent = issues.length;
+  $('#metricPending').textContent = state.sites.filter(s => s.status === 'pending').length;
+  $('#navSiteCount').textContent = state.sites.length;
+  $('#lastRunLabel').textContent = state.runs[0] ? `Letzter Scan: ${shortDate(state.runs[0].startedAt)}` : 'Noch kein Scan durchgeführt';
+  const recent = checked.slice().sort((a,b) => (b.result?.checkedAt || '').localeCompare(a.result?.checkedAt || '')).slice(0, 4);
+  $('#recentSites').innerHTML = recent.length ? recent.map(s => { const pass = s.result?.checks?.filter(c => c.status === 'pass').length || 0; const fail = s.result?.checks?.some(c => c.status === 'fail'); const unknown = s.result?.checks?.filter(c => c.status === 'unknown').length || 0; return `<div class="recent-item" data-detail="${esc(s.id)}"><div class="site-avatar">${esc(host(s.url).charAt(0).toUpperCase())}</div><div class="recent-text"><strong>${esc(s.name || host(s.url))}</strong><span>${esc(host(s.url))} · ${shortDate(s.result?.checkedAt)}</span></div><div class="recent-score ${fail ? 'bad' : unknown ? 'unknown' : 'good'}">${unknown === 9 ? '9 unklar' : `${pass}/9 erfüllt${unknown ? ` · ${unknown} unklar` : ''}`}</div></div>`; }).join('') : '<div class="recent-empty"><span>—</span>Noch keine Ergebnisse. Starte deinen ersten Scan.</div>';
+  const running = state.running;
+  $('#progressCard').classList.toggle('hidden', !running);
+  if (running) { $('#progressText').textContent = `${running.completed} / ${running.total} · ${host(running.current) || 'Vorbereitung'}`; $('#progressFill').style.width = `${running.total ? running.completed / running.total * 100 : 0}%`; }
+  $('#browserStatus').textContent = state.capabilities.browser ? 'Browser gefunden' : 'Browser fehlt';
+  $('#browserStatus').classList.toggle('unavailable', !state.capabilities.browser);
+  $('#heroScan').disabled = !!running || !state.sites.length;
+  $('#scanSelected').disabled = !!running || !state.sites.length;
+}
+function renderExclusions() {
+  $('#exclusionCount').textContent = state.exclusions.length;
+  $('#exclusionList').innerHTML = state.exclusions.length ? state.exclusions.map(rule => `<div class="exclusion-row"><div class="exclusion-shield">⊘</div><strong>${esc(rule.rule)}</strong><button class="text-button" data-remove-rule="${esc(rule.id)}">Entfernen</button></div>`).join('') : '<div class="exclusion-empty">Die Negativliste ist leer.</div>';
+}
+function renderSource() {
+  $$('.source-tab').forEach(tab => tab.classList.toggle('active', tab.dataset.source === currentSource));
+  const brave = currentSource === 'brave';
+  $('#sourceDescription').textContent = brave ? 'Breitere Websuche über die Brave API. Ein API-Schlüssel ist erforderlich; Größe und Umsatz sind oft unbekannt.' : 'Kostenfreie Firmensuche nach Name oder Branche in Wikidata; Größe und Umsatz können fehlen.';
+  $('#sourceLabel').textContent = brave ? (state.capabilities.brave ? 'API VERBUNDEN' : 'API-SCHLÜSSEL FEHLT') : 'KOSTENFREI';
+  $('#sourceLabel').style.color = brave && !state.capabilities.brave ? 'var(--red)' : '';
+  $('#sourceLabel').style.background = brave && !state.capabilities.brave ? 'var(--red-bg)' : '';
+}
+function render() {
+  renderOverview(); renderTable(); renderExclusions(); renderSource();
+  if (activeDetail) { const site = state.sites.find(s => s.id === activeDetail); if (site) renderDetail(site); else closeDrawer(); }
+}
+function renderDetail(site) {
+  $('#detailTitle').textContent = site.name || host(site.url);
+  const result = site.result;
+  const checks = result?.checks || [];
+  const passed = checks.filter(c => c.status === 'pass').length;
+  const failed = checks.filter(c => c.status === 'fail').length;
+  const unknown = checks.filter(c => c.status === 'unknown').length;
+  $('#detailBody').innerHTML = `<a class="detail-url" href="${esc(site.url)}" target="_blank" rel="noopener noreferrer">${esc(site.url)} ↗</a>
+    <div class="detail-meta"><div><span>BRANCHE</span><strong>${esc(site.industry || 'Unbekannt')}</strong></div><div><span>MITARBEITER</span><strong>${esc(site.size || 'Unbekannt')}</strong></div><div><span>UMSATZ</span><strong>${esc(site.revenue || 'Unbekannt')}</strong></div><div><span>QUELLE</span><strong>${esc(site.source || 'Import')}</strong></div></div>
+    ${['error','blocked'].includes(result?.status) ? `<div class="inline-notice error" style="margin:16px 0">${esc(result.error)}</div>` : ''}
+    ${checks.length ? `<div class="detail-score"><div class="score-circle ${failed ? 'bad' : unknown ? 'unknown' : ''}">${unknown === checks.length ? '?' : `${passed}/9`}</div><div><strong>${passed} erfüllt · ${failed} auffällig · ${unknown} unklar</strong><span>Geprüft am ${shortDate(result.checkedAt)}</span></div></div><h3 class="detail-heading">Kriterien im Detail</h3>${checks.map(c => `<div class="check-row"><div class="check-icon ${esc(c.status)}">${c.status === 'pass' ? '✓' : c.status === 'fail' ? '×' : '·'}</div><div><strong>${esc(c.label)}</strong><p>${esc(c.evidence)}</p></div></div>`).join('')}` : '<p class="drawer-note">Diese Webseite wurde noch nicht erfolgreich geprüft.</p>'}
+    ${result?.screenshot ? `<h3 class="detail-heading">Screenshot beim Laden</h3><img class="screenshot" src="/api/screenshots/${esc(result.screenshot)}" alt="Screenshot von ${esc(host(site.url))}">` : ''}
+    ${result?.bannerText ? `<h3 class="detail-heading">Erkannter Banner-Text</h3><p class="drawer-note">${esc(result.bannerText)}</p>` : ''}
+    <p class="drawer-note">Automatische technische Vorprüfung. Bei geschlossenen Shadow Roots, CMP-Frames und unbekannten Trackern ist eine manuelle Nachprüfung sinnvoll.</p>
+    <div class="detail-actions"><button class="button button-secondary" data-rescan="${esc(site.id)}">↻ Erneut prüfen</button><button class="button button-secondary" data-delete="${esc(site.id)}">Entfernen</button></div>`;
+}
+function openDrawer(id) { activeDetail = id; const site = state.sites.find(s => s.id === id); if (!site) return; renderDetail(site); $('#drawerBackdrop').classList.remove('hidden'); $('#detailDrawer').classList.add('open'); }
+function closeDrawer() { activeDetail = null; $('#drawerBackdrop').classList.add('hidden'); $('#detailDrawer').classList.remove('open'); }
+async function importText() {
+  const text = $('#urlInput').value.trim();
+  if (!text) return toast('Bitte mindestens eine URL eingeben.', true);
+  try { const result = await api('/api/import', { text }); $('#urlInput').value = ''; await refresh(true); toast(`${result.added} Webseiten hinzugefügt${result.excluded ? `, ${result.excluded} ausgeschlossen` : ''}.`); }
+  catch (error) { toast(error.message, true); }
+}
+async function importFile(file) {
+  if (!file) return;
+  if (file.size > 12 * 1024 * 1024) return toast('Datei ist größer als 12 MB.', true);
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try { const content = String(reader.result).split(',')[1]; const result = await api('/api/import', { filename: file.name, content }); $('#filePicked').textContent = `${file.name}: ${result.added} hinzugefügt, ${result.duplicates} bereits vorhanden, ${result.excluded} ausgeschlossen.`; $('#filePicked').classList.remove('hidden'); await refresh(true); toast(`${result.added} Webseiten aus ${file.name} hinzugefügt.`); }
+    catch (error) { toast(error.message, true); }
+  };
+  reader.readAsDataURL(file);
+}
+async function startScan(ids = null) {
+  try {
+    const result = await api('/api/scan', { ids: ids || [...selected], filters: ids || selected.size ? {} : currentFilters(), interaction: $('#interactionToggle').checked });
+    selected.clear(); await refresh(true); go('overview'); toast(`Scan für ${result.started} Webseiten gestartet.`);
+  } catch (error) { toast(error.message, true); }
+}
+async function discover() {
+  if (busy) return;
+  const data = { provider: currentSource, keyword: $('#discoverKeyword').value.trim(), industry: $('#discoverIndustry').value.trim(), country: $('#discoverCountry').value, limit: Number($('#discoverLimit').value), minEmployees: $('#minEmployees').value, maxEmployees: $('#maxEmployees').value, minRevenue: $('#minRevenue').value, maxRevenue: $('#maxRevenue').value, includeUnknown: $('#includeUnknown').checked };
+  const button = $('#discoverButton'); busy = true; button.disabled = true; button.textContent = 'Suche läuft …';
+  try { const result = await api('/api/discover', data); await refresh(true); const notice = $('#discoverNotice'); notice.classList.remove('hidden', 'error'); notice.textContent = `${result.found} passende Treffer · ${result.added} neue Webseiten hinzugefügt · ${result.excluded} ausgeschlossen · ${result.duplicates} bereits vorhanden.`; toast(`${result.added} neue Webseiten gefunden.`); }
+  catch (error) { const notice = $('#discoverNotice'); notice.classList.remove('hidden'); notice.classList.add('error'); notice.textContent = error.message; toast(error.message, true); }
+  finally { busy = false; button.disabled = false; button.textContent = 'Webseiten finden ↗'; }
+}
+document.addEventListener('click', async event => {
+  const nav = event.target.closest('[data-view]'); if (nav) return go(nav.dataset.view);
+  const goButton = event.target.closest('[data-go]'); if (goButton) return go(goButton.dataset.go);
+  const detail = event.target.closest('[data-detail]'); if (detail) return openDrawer(detail.dataset.detail);
+  const remove = event.target.closest('[data-delete]'); if (remove) { try { await api('/api/sites/delete', { id: remove.dataset.delete }); selected.delete(remove.dataset.delete); await refresh(true); toast('Webseite entfernt.'); } catch (error) { toast(error.message, true); } return; }
+  const rule = event.target.closest('[data-remove-rule]'); if (rule) { try { await api('/api/exclusions/delete', { id: rule.dataset.removeRule }); await refresh(true); toast('Regel entfernt.'); } catch (error) { toast(error.message, true); } return; }
+  const rescan = event.target.closest('[data-rescan]'); if (rescan) { closeDrawer(); return startScan([rescan.dataset.rescan]); }
+  const source = event.target.closest('[data-source]'); if (source) { currentSource = source.dataset.source; return renderSource(); }
+});
+document.addEventListener('change', event => {
+  if (event.target.matches('[data-select]')) { event.target.checked ? selected.add(event.target.dataset.select) : selected.delete(event.target.dataset.select); $('#tableFooter').textContent = `${filteredSites().length} von ${state.sites.length} Webseiten · ${selected.size} ausgewählt`; }
+});
+$('#selectAll').addEventListener('change', event => { for (const site of filteredSites()) event.target.checked ? selected.add(site.id) : selected.delete(site.id); renderTable(); });
+$('#clearSelection').addEventListener('click', () => { selected.clear(); renderTable(); });
+['siteSearch','industryFilter','sizeFilter','revenueFilter','statusFilter'].forEach(id => $(`#${id}`).addEventListener(id === 'siteSearch' ? 'input' : 'change', renderTable));
+$('#importTop').addEventListener('click', () => { go('sites'); $('#importPanel').scrollIntoView({ behavior: 'smooth' }); });
+$('#importUrls').addEventListener('click', importText);
+$('#fileInput').addEventListener('change', event => importFile(event.target.files[0]));
+$('#dropzone').addEventListener('dragover', event => { event.preventDefault(); event.currentTarget.classList.add('dragover'); });
+$('#dropzone').addEventListener('dragleave', event => event.currentTarget.classList.remove('dragover'));
+$('#dropzone').addEventListener('drop', event => { event.preventDefault(); event.currentTarget.classList.remove('dragover'); importFile(event.dataTransfer.files[0]); });
+$('#heroScan').addEventListener('click', () => startScan());
+$('#scanSelected').addEventListener('click', () => startScan());
+$('#stopScan').addEventListener('click', async () => { try { await api('/api/scan/stop'); toast('Scan wird gestoppt.'); } catch (error) { toast(error.message, true); } });
+$('#discoverButton').addEventListener('click', discover);
+$('#addExclusion').addEventListener('click', async () => { const input = $('#exclusionInput'); try { await api('/api/exclusions', { rule: input.value }); input.value = ''; await refresh(true); toast('Regel hinzugefügt.'); } catch (error) { toast(error.message, true); } });
+$('#exclusionInput').addEventListener('keydown', event => { if (event.key === 'Enter') $('#addExclusion').click(); });
+$('#exportCsv').addEventListener('click', () => location.href = '/api/export?format=csv');
+$('#exportJson').addEventListener('click', () => location.href = '/api/export?format=json');
+$('#closeDrawer').addEventListener('click', closeDrawer);
+$('#drawerBackdrop').addEventListener('click', closeDrawer);
+document.addEventListener('keydown', event => { if (event.key === 'Escape') closeDrawer(); });
+refresh(); setInterval(() => { if (state.running) refresh(true); }, 1800);

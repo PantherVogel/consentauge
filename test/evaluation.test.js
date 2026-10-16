@@ -1,0 +1,102 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { evaluateChecks, firedRequest, trackingEndpoints, trackingScriptLoads, thirdPartyHosts, challengeReason, scripts } = require('../src/scanner');
+
+test('Browser-Skripte sind syntaktisch gültig', () => {
+  for (const script of Object.values(scripts)) assert.doesNotThrow(() => new Function(script));
+});
+
+test('Tag-Manager-Laden zählt nicht als Tracking-Event, GA4 Collect schon', () => {
+  assert.equal(firedRequest('https://www.googletagmanager.com/gtag/js?id=G-123'), null);
+  assert.equal(firedRequest('https://www.google-analytics.com/g/collect?v=2'), 'Google Analytics');
+  assert.equal(firedRequest('https://www.facebook.com/tr?id=123'), 'Meta/Facebook');
+  assert.equal(firedRequest('https://analytics.tiktok.com/i18n/pixel/events.js'), null);
+  assert.equal(firedRequest('https://analytics.tiktok.com/api/v2/pixel/act'), 'TikTok');
+  assert.deepEqual(trackingEndpoints(['https://www.facebook.com/tr?id=123', 'https://www.facebook.com/tr?id=456']), [
+    { provider: 'Meta/Facebook', endpoint: 'https://www.facebook.com/tr' }
+  ]);
+});
+
+test('bekannte Marketing-Skripte werden als Skriptabrufe und nicht als Tracking-Events ausgewiesen', () => {
+  const requests = [
+    'https://bat.bing.com/bat.js',
+    'https://static.klaviyo.com/onsite/js/ABC/klaviyo.js',
+    'https://cdn.ablyft.com/s/85183267.js',
+    'https://cdn.shopify.com/shopifycloud/shop-js/client.js',
+    'https://fonts.googleapis.com/css?family=Roboto'
+  ];
+  assert.deepEqual(requests.map(firedRequest), [null, null, null, null, null]);
+  assert.deepEqual(trackingScriptLoads(requests).map(item => item.provider), ['Microsoft Advertising UET', 'Klaviyo', 'ABlyft']);
+  const checks = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' } }, initialRequests: requests,
+    legalViews: {}, interaction: false });
+  const tracker = checks.find(item => item.id === 'trackers');
+  assert.equal(tracker.status, 'fail');
+  assert.match(tracker.evidence, /Skripte vor Zustimmung geladen/);
+  assert.match(tracker.evidence, /keinen gesendeten Tracking-Event/);
+});
+
+test('Unbekannte externe Hosts ergeben eine manuelle Prüfung statt eines grünen Tracker-Befunds', () => {
+  const requests = ['https://www.example.de/', 'https://cdn.example.de/app.js', 'https://fonts.googleapis.com/css2?family=Roboto'];
+  assert.deepEqual(thirdPartyHosts(requests, 'https://www.example.de/'), ['fonts.googleapis.com']);
+  const checks = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.example.de/' },
+    initialRequests: requests, legalViews: {}, interaction: false });
+  const tracker = checks.find(item => item.id === 'trackers');
+  assert.equal(tracker.status, 'unknown');
+  assert.match(tracker.evidence, /fonts.googleapis.com/);
+});
+
+test('Bot-Schutz wird als blockierter Scan statt als CMP-Verstoß erkannt', () => {
+  assert.match(challengeReason({ banner: false, pageTitle: 'Human Verification' }, 200), /Zugriffsschutz/);
+  assert.match(challengeReason({ banner: false, pageText: 'Lassen Sie uns prüfen, ob Sie ein Mensch sind' }, 200), /CAPTCHA/);
+  assert.equal(challengeReason({ banner: true, pageTitle: 'Human Verification' }, 200), '');
+});
+
+test('neun Kriterien trennen Auffälligkeit und manuelle Nachprüfung', () => {
+  const button = { rect: { width: 150, height: 40 }, fontSize: 14, opacity: 1, background: 'rgb(50, 50, 200)' };
+  const checks = evaluateChecks({
+    snapshot: { banner: true, element: { tag: 'DIV', id: 'cookie-banner' }, accept: button,
+      reject: { ...button, background: 'rgb(255, 255, 255)' }, settings: { text: 'Einstellungen' },
+      bannerLegalLinks: [{ kind: 'imprint', clickable: true }, { kind: 'privacy', clickable: false }] },
+    initialRequests: ['https://www.google-analytics.com/g/collect?v=2'],
+    acceptedRequests: [], cookies: [], settings: { text: '', categoryCount: 2, serviceCount: 0 },
+    legalViews: { imprint: { status: 'pass', evidence: 'ok' }, privacy: { status: 'unknown', evidence: 'offen' } },
+    accept: { worked: true, reason: 'ok' }, reject: { worked: true, reason: 'ok' },
+    withdrawal: { worked: true, evidence: 'ok' }, interaction: true
+  });
+  assert.equal(checks.length, 9);
+  const status = Object.fromEntries(checks.map(c => [c.id, c.status]));
+  assert.equal(status.trackers, 'fail');
+  assert.equal(status.buttons, 'pass');
+  assert.equal(status.parity, 'unknown');
+  assert.equal(status.legalLinks, 'fail');
+  assert.equal(status.legalViews, 'unknown');
+  assert.equal(status.granularity, 'pass');
+});
+
+test('Footer-Links zählen nicht als Banner-Links; vorhandene CMP-Listen hängen nicht von beobachteten Requests ab', () => {
+  const checks = evaluateChecks({
+    snapshot: { banner: true, element: { tag: 'DIV' }, legalLinks: [
+      { kind: 'imprint', clickable: true }, { kind: 'privacy', clickable: true }
+    ], bannerLegalLinks: [{ kind: 'privacy', clickable: true }] },
+    initialRequests: [], settings: null, disclosureProbe: { panelFound: true, serviceCount: 3, cookieCount: 12 },
+    legalViews: { imprint: { status: 'pass' }, privacy: { status: 'pass' } }, interaction: false
+  });
+  assert.equal(checks.find(c => c.id === 'legalLinks').status, 'fail');
+  assert.equal(checks.find(c => c.id === 'disclosure').status, 'pass');
+});
+
+test('nicht geladenes CMP macht scheinbare Netzwerk- und Zugänglichkeitsbefunde unklar', () => {
+  const checks = evaluateChecks({
+    snapshot: { banner: false, cmpHint: true, frameHint: false, finalUrl: 'https://example.org', legalLinks: [
+      { kind: 'imprint', clickable: true }, { kind: 'privacy', clickable: true }
+    ] },
+    initialRequests: ['https://analytics.tiktok.com/api/v2/pixel'], acceptedRequests: [],
+    cookies: [], settings: null, accept: null, reject: null, withdrawal: null,
+    withdrawalLink: { text: 'Cookie Einstellungen', clickable: true },
+    legalViews: { imprint: { status: 'pass', evidence: 'geladen' }, privacy: { status: 'pass', evidence: 'geladen' } },
+    interaction: true
+  });
+  assert.ok(checks.every(check => check.status === 'unknown'));
+  assert.match(checks.find(check => check.id === 'withdrawal').evidence, /Cookie Einstellungen/);
+  assert.match(checks.find(check => check.id === 'trackers').evidence, /analytics.tiktok.com/);
+});

@@ -1,0 +1,23 @@
+services:
+  consentauge:
+    build: .
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:4387:4387"
+    environment:
+      APP_CLOUD_MODE: "1"
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?PUBLIC_ORIGIN muss gesetzt sein}
+      APP_PASSWORD: ${APP_PASSWORD:?APP_PASSWORD muss gesetzt sein}
+      BRAVE_SEARCH_API_KEY: ${BRAVE_SEARCH_API_KEY:-}
+    volumes:
+      - consentauge-data:/data
+    shm_size: 512mb
+    pids_limit: 512
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  consentauge-data:

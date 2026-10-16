@@ -1,0 +1,11 @@
+{
+  "name": "consentauge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lokaler Prüfstand für Cookie-Banner",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "engines": { "node": ">=22" }
+}

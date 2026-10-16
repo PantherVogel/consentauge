@@ -1,0 +1,131 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const { scanSite, browserPath } = require('../src/scanner');
+
+const html = `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Testseite</title><style>
+body{min-height:2000px;font-family:Arial;margin:0;padding:30px}footer{margin-top:1200px}.cmp{position:fixed;bottom:0;left:0;width:100%;background:#fff;padding:20px;box-shadow:0 -3px 20px #888;z-index:20}.cmp button{background:#263ea1;color:white;border:0;padding:12px 20px;font-size:14px;margin:5px}.settings{display:none;position:fixed;top:25%;left:30%;background:#fff;box-shadow:0 0 0 100vmax #0007;padding:20px;z-index:30}.settings.visible{display:block}.settings label{display:block;margin:15px}
+</style></head><body><h1>Testseite</h1><main><p>Testinhalt</p></main><footer><a href="/impressum">Impressum</a> <a href="/datenschutz">Datenschutz</a> <button id="withdraw" style="display:none">Datenschutzeinstellungen</button></footer><div class="cmp" id="cookie-banner"><strong>Cookie Consent Banner</strong><p>Wir verwenden Cookies und fragen nach Ihrer Einwilligung.</p><button id="accept">Alle akzeptieren</button><button id="reject">Alle ablehnen</button><button id="settings">Einstellungen</button><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a></div><div class="settings" id="cookie-settings"><h2>Cookie Einstellungen</h2><label><input type="checkbox"> Statistik</label><label><input type="checkbox"> Marketing</label><dl><dt>demo_analytics</dt><dd>Anbieter: <a href="/datenschutz">Demo Service</a></dd></dl><button id="close">Schließen</button></div><script>
+const banner=document.getElementById('cookie-banner'), panel=document.getElementById('cookie-settings'), withdraw=document.getElementById('withdraw');
+function update(){const consent=localStorage.getItem('choice');if(consent)banner.remove();else banner.style.display='block';withdraw.style.display=consent?'inline-block':'none'}
+document.getElementById('accept').onclick=()=>{localStorage.setItem('choice','accept');document.cookie='demo_analytics=1; Path=/; SameSite=Lax';update()};
+document.getElementById('reject').onclick=()=>{localStorage.setItem('choice','reject');update()};
+document.getElementById('settings').onclick=()=>panel.classList.add('visible');
+document.getElementById('close').onclick=()=>panel.classList.remove('visible');
+withdraw.onclick=()=>panel.classList.add('visible');update();
+</script></body></html>`;
+
+test('lokaler Browser-Scan prüft Interaktion und Rechtstexte', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(html); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
+    if (process.env.CMP_DEBUG) console.log(JSON.stringify(result.checks, null, 2));
+    const status = Object.fromEntries(result.checks.map(c => [c.id, c.status]));
+    assert.equal(result.checks.length, 9);
+    assert.equal(status.banner, 'pass');
+    assert.equal(status.buttons, 'pass');
+    assert.equal(status.disclosure, 'pass');
+    assert.equal(status.legalLinks, 'pass');
+    assert.equal(status.legalViews, 'pass');
+    assert.equal(status.granularity, 'pass');
+    assert.equal(status.withdrawal, 'pass');
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('eine Navigation mit Datenschutz- und Tracking-Text ist kein Cookie-Banner', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 45000 }, async () => {
+  const navigationHtml = `<!doctype html><html lang="de"><head><title>Normale Navigation</title><style>header{position:sticky;top:0;background:white}header button{padding:18px}body{min-height:1300px}</style></head><body><header id="site-header"><button>Kompetenzen</button><button>Leistungen</button><a href="/datenschutz">Datenschutz</a><p>Conversion Tracking und Marketing Intelligence sind unsere Leistungen.</p></header><main><h1>Startseite</h1></main></body></html>`;
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(navigationHtml); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: false });
+    assert.equal(result.checks.find(check => check.id === 'banner').status, 'fail');
+    assert.equal(result.bannerText, '');
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('Banner und Rechtstext-Links im Shadow-DOM werden erkannt', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
+  const shadowHtml = `<!doctype html><html lang="de"><head><title>Shadow CMP</title><style>body{min-height:1200px}footer{margin-top:1000px}</style></head><body><header><a href="/impressum" style="display:none">Impressum</a></header><main>Inhalt</main><footer><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a></footer><aside id="usercentrics-cmp-ui"></aside><script>
+const root=document.querySelector('aside').attachShadow({mode:'open'});
+root.innerHTML='<style>.cmp{position:fixed;z-index:20;left:25%;top:20%;width:50%;padding:25px;background:#123;color:white}.cmp button{display:block;width:100%;margin:8px 0;padding:15px}.details{display:none}.details.open{display:block}</style><div class="cmp" id="uc-main-dialog" role="dialog"><h2>Deine Privacy Einstellungen</h2><p>Wir verwenden Cookies und bitten um Consent.</p><a href="/impressum">Impressum</a> <a href="/datenschutz">Datenschutz</a><button id="accept">Alle akzeptieren</button><button id="deny">Nur notwendige verwenden</button><button id="settings">Individuell anpassen</button><div class="details"><label><input type="checkbox"> Statistik</label><label><input type="checkbox"> Marketing</label></div></div>';
+const cmp=root.querySelector('.cmp');function update(){cmp.style.display=localStorage.getItem('choice')?'none':'block'}
+root.querySelector('#accept').onclick=()=>{localStorage.setItem('choice','accept');update()};
+root.querySelector('#deny').onclick=()=>{localStorage.setItem('choice','deny');update()};
+root.querySelector('#settings').onclick=()=>root.querySelector('.details').classList.add('open');update();
+</script></body></html>`;
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(shadowHtml); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
+    const status = Object.fromEntries(result.checks.map(c => [c.id, c.status]));
+    assert.equal(status.banner, 'pass');
+    assert.equal(status.buttons, 'pass');
+    assert.equal(status.legalLinks, 'pass');
+    assert.equal(status.legalViews, 'pass');
+    assert.equal(status.granularity, 'pass');
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('zweiter Layer mit versteckten Checkboxen und Sticky-Widerruf', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
+  const layeredHtml = `<!doctype html><html lang="de"><head><title>Layer-CMP</title><style>
+  body{min-height:1300px}.cmp{position:fixed;bottom:0;left:0;right:0;background:white;padding:20px;z-index:20;box-shadow:0 0 0 100vmax #0008}.cmp button{padding:14px;margin:5px}.settings{display:none;position:fixed;top:15%;left:25%;width:50%;background:white;padding:25px;z-index:30;box-shadow:0 0 0 100vmax #0008}.settings label{display:block;padding:10px}.settings input{position:absolute;width:0;height:0;opacity:0}.settings label span{display:inline-block;width:26px;height:20px;background:#ccc}#reopen{display:none;position:fixed;bottom:15px;left:15px;width:45px;height:45px;z-index:5}
+  </style></head><body><main>Inhalt</main><footer><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a></footer><div class="cmp" id="cookie-banner"><h2>Wir verwenden Cookies</h2><p>Consent für Statistik und Marketing.</p><button id="accept">Alle akzeptieren</button><button id="reject">Alle ablehnen</button><button id="customize">Anpassen</button></div><div class="settings" id="cookie-settings"><h2>Cookie-Einstellungen</h2><div class="cf3-cat"><label>Statistik <input type="checkbox" aria-label="Statistik"><span></span></label></div><div class="cf3-cat"><label>Marketing <input type="checkbox" aria-label="Marketing"><span></span></label></div><div class="cf3-cat"><label>Externe Medien <input type="checkbox" aria-label="Externe Medien"><span></span></label></div><button id="save">Auswahl speichern</button></div><button id="reopen" aria-label="Cookie-Einstellungen öffnen" title="Cookie-Einstellungen öffnen">⚙</button><script>
+  const banner=document.querySelector('.cmp'),settings=document.querySelector('.settings'),reopen=document.querySelector('#reopen');
+  function update(){const chosen=!!localStorage.getItem('choice');banner.style.display=chosen?'none':'block';settings.style.display='none';reopen.style.display=chosen?'block':'none'}
+  document.querySelector('#accept').onclick=()=>{localStorage.setItem('choice','accept');update()};document.querySelector('#reject').onclick=()=>{localStorage.setItem('choice','reject');update()};document.querySelector('#customize').onclick=()=>{banner.style.display='none';settings.style.display='block'};document.querySelector('#save').onclick=()=>{localStorage.setItem('choice','custom');update()};reopen.onclick=()=>{settings.style.display='block'};update();
+  </script></body></html>`;
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(layeredHtml); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
+    const status = Object.fromEntries(result.checks.map(c => [c.id, c.status]));
+    if (process.env.CMP_DEBUG) console.log(JSON.stringify(result.checks, null, 2));
+    assert.equal(status.buttons, 'pass');
+    assert.equal(status.granularity, 'pass');
+    assert.equal(status.withdrawal, 'pass');
+    assert.match(result.checks.find(c => c.id === 'granularity').evidence, /3 Kategorie-Schalter/);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('zweiter Layer mit Zweck- und Partnerliste', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
+  const page = `<!doctype html><html lang="de"><head><title>Zweck und Partner</title><style>
+  body{min-height:1200px}.cmp,.settings{position:fixed;background:white;padding:25px;z-index:20;box-shadow:0 0 0 100vmax #0008}.cmp{bottom:0;left:0;right:0}.settings{display:none;top:15%;left:25%;width:50%;height:60%;overflow:auto;z-index:30}.settings label{display:block;padding:12px}.partners{display:none}
+  </style></head><body><main>Inhalt</main><div class="cmp" id="cookie-banner"><h2>Wir verwenden Cookies</h2><p>Bitte triff eine Consent-Entscheidung.</p><button id="accept">Alle akzeptieren</button><button id="reject">Alle ablehnen</button><button id="customize">Cookie Einstellungen</button></div><section class="settings" id="cookie-settings" role="dialog"><h2>Cookie Einstellungen</h2><button id="purposes" class="selected">Nach Zweck anzeigen</button><button id="partners">Nach Partner anzeigen</button><div class="purposes"><label>Statistik <input type="checkbox"></label><label>Marketing <input type="checkbox"></label><label>Funktional <input type="checkbox"></label></div><div class="partners"><label>Google Analytics <input type="checkbox"></label><label>Beispiel Partner <input type="checkbox"></label></div></section><script>
+  const banner=document.querySelector('.cmp'),panel=document.querySelector('.settings');
+  function update(){banner.style.display=localStorage.getItem('consent')?'none':'block'}
+  document.querySelector('#accept').onclick=()=>{localStorage.setItem('consent','accept');update()};
+  document.querySelector('#reject').onclick=()=>{localStorage.setItem('consent','reject');update()};
+  document.querySelector('#customize').onclick=()=>panel.style.display='block';
+  document.querySelector('#partners').onclick=()=>{document.querySelector('#purposes').classList.remove('selected');document.querySelector('#partners').classList.add('selected');document.querySelector('.purposes').style.display='none';document.querySelector('.partners').style.display='block'};
+  update();</script></body></html>`;
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(page); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
+    const status = Object.fromEntries(result.checks.map(c => [c.id, c.status]));
+    assert.equal(status.granularity, 'pass');
+    assert.equal(status.disclosure, 'pass');
+    assert.match(result.checks.find(c => c.id === 'disclosure').evidence, /Cookie-Zwecke.*Partner/);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('prüft auch allgemein beschriftete Banner-Buttons und erkennt Kategorieauswahl im zweiten Layer', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
+  const page = `<!doctype html><html lang="de"><head><style>
+  .cookie-banner{position:fixed;inset:20% 25%;background:white;z-index:20;padding:25px}.cookie-banner button{padding:12px}.cookie-details{display:none;position:fixed;inset:15% 20%;background:white;z-index:30;padding:25px}
+  </style></head><body><main>Inhalt</main><div class="cookie-banner"><h2>Wir verwenden Cookies</h2><p>Bitte entscheiden Sie über die Nutzung.</p><button id="accept">Alle akzeptieren</button><button id="reject">Alle ablehnen</button><button id="help">Hilfe</button><button id="details">Mehr</button></div><section class="cookie-details" role="dialog"><h2>Cookie-Details</h2><label><input type="checkbox"> Statistik</label><label><input type="checkbox"> Marketing</label></section><script>
+  const banner=document.querySelector('.cookie-banner'),details=document.querySelector('.cookie-details');
+  function update(){banner.style.display=localStorage.getItem('choice')?'none':'block'}
+  document.querySelector('#accept').onclick=()=>{localStorage.setItem('choice','accept');update()};
+  document.querySelector('#reject').onclick=()=>{localStorage.setItem('choice','reject');update()};
+  document.querySelector('#details').onclick=()=>{details.style.display='block'};
+  update();</script></body></html>`;
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(page); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
+    const granular = result.checks.find(check => check.id === 'granularity');
+    assert.equal(granular.status, 'pass');
+    assert.match(granular.evidence, /Über „Mehr“ erreichbar: 2 Kategorie-Schalter/);
+    assert.equal(result.checks.find(check => check.id === 'disclosure').status, 'unknown');
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});

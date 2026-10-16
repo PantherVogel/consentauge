@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" role="img" aria-labelledby="title">
+  <title id="title">ConsentAuge – Cookie-Banner mit Auge</title>
+  <rect x="3" y="5" width="74" height="70" rx="5" fill="#f7f3eb" stroke="#24332d" stroke-width="4"/>
+  <path d="M3 20h74" stroke="#24332d" stroke-width="4"/>
+  <circle cx="13" cy="13" r="2.3" fill="#d45b39"/>
+  <circle cx="21" cy="13" r="2.3" fill="#8b968d"/>
+  <circle cx="29" cy="13" r="2.3" fill="#8b968d"/>
+  <path d="M13 43c7-10 16-15 27-15s20 5 27 15c-7 10-16 15-27 15S20 53 13 43Z" fill="#f7f3eb" stroke="#24332d" stroke-width="3.5" stroke-linejoin="round"/>
+  <circle cx="40" cy="43" r="10" fill="#d45b39"/>
+  <circle cx="40" cy="43" r="4.5" fill="#24332d"/>
+  <circle cx="36.7" cy="39.2" r="2.2" fill="#f7f3eb"/>
+  <rect x="16" y="65" width="19" height="4" rx="1" fill="#24332d"/>
+  <rect x="44" y="65" width="19" height="4" rx="1" fill="#d45b39"/>
+</svg>

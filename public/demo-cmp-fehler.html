@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lokale CMP-Testseite – fehlende Funktionen</title>
+  <style>
+    body{margin:0;padding:42px;font:17px/1.6 Arial,sans-serif;background:#fff8f7;color:#321c26}
+    main{max-width:800px;margin:auto}h1{font-size:40px}.note{color:#a33c55;font-weight:bold}
+    #cookie-banner{position:fixed;z-index:20;bottom:0;left:0;right:0;background:#fff;padding:25px 5%;box-shadow:0 -4px 25px #67303d29}
+    #cookie-banner button{padding:12px 18px;border:0;border-radius:9px;background:#425ce0;color:#fff;font:700 15px Arial;cursor:pointer}
+  </style>
+</head>
+<body>
+  <main>
+    <p class="note">Nur für den lokalen Funktionstest</p>
+    <h1>Absichtlich unvollständiger Banner</h1>
+    <p>Hier fehlen Ablehnen, Einstellungen, Rechtstext-Links und eine Möglichkeit zum Widerruf. Der Scan sollte mehrere rote Kriterien anzeigen.</p>
+  </main>
+  <div id="cookie-banner" role="dialog" aria-label="Cookie-Einwilligung">
+    <strong>Cookie-Einwilligung</strong>
+    <p>Bitte akzeptiere Cookies.</p>
+    <button id="accept" type="button">Alle akzeptieren</button>
+  </div>
+  <script>
+    const banner = document.getElementById('cookie-banner');
+    function update() { banner.style.display = localStorage.getItem('demo-bad-consent') ? 'none' : 'block'; }
+    document.getElementById('accept').onclick = () => { localStorage.setItem('demo-bad-consent', 'accept'); update(); };
+    update();
+  </script>
+</body>
+</html>

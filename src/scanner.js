@@ -1,0 +1,725 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { setTimeout: delay } = require('node:timers/promises');
+const { randomUUID } = require('node:crypto');
+const { screenshotDir } = require('./store');
+const { loadConfig } = require('./config');
+const { assertPublicUrl } = require('./network-policy');
+
+const cloudMode = loadConfig().cloud;
+
+const PROVIDERS = [
+  { name: 'Google Analytics', domains: ['google-analytics.com', 'googletagmanager.com'], labels: /google analytics|ga4|google tag manager/i },
+  { name: 'Google Ads', domains: ['doubleclick.net', 'googleadservices.com', 'googlesyndication.com'], labels: /google ads|doubleclick|google advertising/i },
+  { name: 'Meta/Facebook', domains: ['facebook.net', 'facebook.com'], labels: /facebook|meta pixel|meta platforms/i },
+  { name: 'Hotjar', domains: ['hotjar.com'], labels: /hotjar/i },
+  { name: 'Microsoft Clarity', domains: ['clarity.ms'], labels: /clarity/i },
+  { name: 'TikTok', domains: ['tiktok.com'], labels: /tiktok/i },
+  { name: 'X/Twitter', domains: ['ads-twitter.com', 'twitter.com'], labels: /twitter|x pixel/i },
+  { name: 'Snapchat', domains: ['snapchat.com'], labels: /snapchat/i }
+];
+
+function browserPath() {
+  const choices = [process.env.CMP_BROWSER_PATH,
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    '/usr/bin/microsoft-edge', '/usr/bin/chromium', '/usr/bin/google-chrome',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
+  return choices.find(p => p && fs.existsSync(p));
+}
+
+class CDP {
+  constructor(url) {
+    this.ws = new WebSocket(url);
+    this.id = 0;
+    this.pending = new Map();
+    this.listeners = new Map();
+    this.ready = new Promise((resolve, reject) => {
+      this.ws.addEventListener('open', resolve, { once: true });
+      this.ws.addEventListener('error', reject, { once: true });
+    });
+    this.ws.addEventListener('message', event => {
+      const msg = JSON.parse(event.data);
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject, timer } = this.pending.get(msg.id);
+        clearTimeout(timer); this.pending.delete(msg.id);
+        msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result || {});
+      }
+      if (msg.method) for (const fn of this.listeners.get(msg.method) || []) fn(msg.params || {});
+    });
+    this.ws.addEventListener('close', event => {
+      for (const entry of this.pending.values()) { clearTimeout(entry.timer); entry.reject(new Error(`Browser-Verbindung beendet (Code ${event.code}${event.reason ? `: ${event.reason}` : ''}).`)); }
+      this.pending.clear();
+    });
+  }
+  on(method, fn) {
+    if (!this.listeners.has(method)) this.listeners.set(method, []);
+    this.listeners.get(method).push(fn);
+  }
+  async send(method, params = {}, timeout = 15000, sessionId = null) {
+    await this.ready;
+    return new Promise((resolve, reject) => {
+      const id = ++this.id;
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`${method}: Zeitüberschreitung`)); }, timeout);
+      this.pending.set(id, { resolve, reject, timer });
+      this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+  }
+  close() { this.ws.close(); }
+}
+
+async function launch(signal) {
+  const executable = browserPath();
+  if (!executable) throw new Error('Kein Edge oder Chrome gefunden. Browserpfad über CMP_BROWSER_PATH setzen.');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'consentauge-'));
+  const headed = process.platform === 'win32' && process.env.CMP_BROWSER_HEADLESS !== '1';
+  const child = spawn(executable, [
+    ...(headed ? ['--start-minimized', '--window-position=-32000,-32000'] : ['--headless=new']),
+    ...(process.env.CMP_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
+    '--remote-debugging-port=0', '--remote-allow-origins=*',
+    `--user-data-dir=${profile}`, '--window-size=1440,900', 'about:blank'
+  ], { stdio: 'ignore', windowsHide: true });
+  const stop = () => child.kill();
+  signal?.addEventListener('abort', stop, { once: true });
+  let browserCdp;
+  let spawnError;
+  child.on('error', error => { spawnError = error; });
+  const cleanup = async () => {
+    if (browserCdp) {
+      try { await browserCdp.send('Browser.close', {}, 2000); } catch {}
+      try { browserCdp.close(); } catch {}
+    }
+    stop();
+    signal?.removeEventListener('abort', stop);
+    for (let i = 0; i < 6; i++) {
+      await delay(150);
+      try { fs.rmSync(profile, { recursive: true, force: true }); break; } catch {}
+    }
+  };
+  try {
+    let port, activeContents;
+    const activeFile = path.join(profile, 'DevToolsActivePort');
+    for (let i = 0; i < 100; i++) {
+      if (signal?.aborted) throw new Error('Scan abgebrochen.');
+      if (spawnError) throw spawnError;
+      if (child.exitCode !== null) throw new Error(`Browser wurde mit Exit-Code ${child.exitCode} beendet.`);
+      if (fs.existsSync(activeFile)) {
+        try {
+          activeContents = fs.readFileSync(activeFile, 'utf8');
+          port = Number(activeContents.split(/\r?\n/)[0]);
+          if (port && activeContents.split(/\r?\n/)[1]) break;
+        } catch (error) { if (error.code !== 'EBUSY' && error.code !== 'EPERM') throw error; }
+      }
+      await delay(100, undefined, { signal });
+    }
+    if (!port) throw new Error('Browser konnte nicht gestartet werden. CMP_BROWSER_PATH prüfen.');
+    browserCdp = new CDP(`ws://127.0.0.1:${port}${activeContents.split(/\r?\n/)[1]}`);
+    await browserCdp.ready;
+    const created = await browserCdp.send('Target.createTarget', { url: 'about:blank' });
+    const attached = await browserCdp.send('Target.attachToTarget', { targetId: created.targetId, flatten: true });
+    const cdp = {
+      on: (method, fn) => browserCdp.on(method, fn),
+      send: (method, params = {}, timeout = 15000) => browserCdp.send(method, params, timeout, attached.sessionId)
+    };
+    const security = { blockedNavigation: null };
+    cdp.security = security;
+    if (cloudMode) {
+      const cache = new Map();
+      cdp.on('Fetch.requestPaused', params => {
+        void (async () => {
+          try {
+            await assertPublicUrl(params.request.url, cache);
+            await cdp.send('Fetch.continueRequest', { requestId: params.requestId });
+          } catch (error) {
+            if (params.resourceType === 'Document') security.blockedNavigation = error.message;
+            try { await cdp.send('Fetch.failRequest', { requestId: params.requestId, errorReason: 'BlockedByClient' }); } catch {}
+          }
+        })();
+      });
+      await cdp.send('Fetch.enable', { patterns: [{ urlPattern: 'http://*', requestStage: 'Request' }, { urlPattern: 'https://*', requestStage: 'Request' }] });
+    }
+    return { cdp, child, profile, security, stop: cleanup };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+}
+
+const INSPECT_SCRIPT = `(() => {
+  const consentWords = /cookie|consent|einwilligung|privac|datenschutz|zustimmung/i;
+  const known = /cookie|consent|cmp|onetrust|usercentrics|didomi|borlabs|iubenda|cookiebot|trustarc|quantcast/i;
+  const consentAction = /akzept|annehm|accept|agree|zustimm|ablehn|reject|decline|deny|einstellungen|settings|preferences|auswahl/i;
+  function all(root, depth = 0) {
+    let items = [...root.querySelectorAll('*')];
+    if (depth < 2) for (const el of items) if (el.shadowRoot) items.push(...all(el.shadowRoot, depth + 1));
+    return items;
+  }
+  function visible(el) {
+    const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+    return r.width > 12 && r.height > 12 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) > .05 && !el.closest('[inert],[aria-hidden="true"]');
+  }
+  function deepHit(x, y) {
+    let hit = document.elementFromPoint(x, y);
+    while (hit?.shadowRoot?.elementFromPoint(x, y)) hit = hit.shadowRoot.elementFromPoint(x, y);
+    return hit;
+  }
+  const legalLinks = [];
+  const scrollXBefore = scrollX, scrollYBefore = scrollY;
+  for (const el of all(document).filter(x => x.tagName === 'A' && /^https?:/i.test(x.href || ''))) {
+    const label = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim();
+    const kind = /impressum|imprint|legal notice|anbieterkennzeichnung/i.test(label + ' ' + el.href) ? 'imprint' : /datenschutz|privacy policy|privacy notice|privacy statement/i.test(label + ' ' + el.href) ? 'privacy' : null;
+    if (!kind || !visible(el)) continue;
+    el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const r = el.getBoundingClientRect(), x = Math.max(1, Math.min(innerWidth - 1, r.x + r.width / 2)), y = Math.max(1, Math.min(innerHeight - 1, r.y + r.height / 2));
+    const hit = deepHit(x, y);
+    legalLinks.push({ kind, text: label.slice(0, 100), href: el.href, clickable: el === hit || el.contains(hit) });
+  }
+  scrollTo(scrollXBefore, scrollYBefore);
+  const candidates = all(document).filter(el => {
+    if (!visible(el)) return false;
+    const text = (el.innerText || '').slice(0, 3500);
+    if (!consentWords.test(text)) return false;
+    const id = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '');
+    const role = el.getAttribute('role') || '';
+    const style = getComputedStyle(el);
+    const identified = known.test(id) || role === 'dialog' || el.tagName === 'DIALOG';
+    if (['HEADER', 'NAV', 'MAIN', 'FOOTER'].includes(el.tagName) && !identified) return false;
+    const actions = all(el).filter(x => /^(BUTTON|A|INPUT)$/.test(x.tagName) || x.getAttribute('role') === 'button').filter(visible);
+    const actionText = actions.map(x => (x.innerText || x.value || x.getAttribute('aria-label') || '').trim()).join(' ');
+    return identified || (['fixed', 'sticky'].includes(style.position) && consentAction.test(actionText));
+  });
+  const ranked = candidates.map(el => {
+    const r = el.getBoundingClientRect(), style = getComputedStyle(el);
+    const text = (el.innerText || '').trim();
+    const actions = all(el).filter(x => /^(BUTTON|A|INPUT)$/.test(x.tagName) || x.getAttribute('role') === 'button').filter(visible);
+    const score = (style.position === 'fixed' ? 5 : 0) + (/cookie|consent|cmp|onetrust|usercentrics|didomi|borlabs|iubenda|cookiebot/i.test(el.id + ' ' + el.className) ? 4 : 0) + (el.getAttribute('role') === 'dialog' ? 4 : 0) + Math.min(actions.length, 5) - Math.min(text.length / 1500, 3) - (r.width * r.height > innerWidth * innerHeight * .9 ? 6 : 0);
+    return { el, text, actions, score };
+  }).filter(x => x.actions.length && x.text.length > 20).sort((a,b) => b.score - a.score);
+  const best = ranked[0];
+  if (!best) {
+    const cmpPattern = /usercentrics|onetrust|cookiebot|didomi|borlabs|iubenda|trustarc|quantcast|consent[-_]?manager|consent[-_]?banner|cookie[-_]?consent|cookie[-_]?banner|cmp[-_](ui|frame)/i;
+    const frames = [...document.querySelectorAll('iframe')].filter(x => cmpPattern.test((x.src || '') + ' ' + x.id + ' ' + x.className));
+    const cmpHint = frames.length > 0 || [...document.querySelectorAll('script,aside,[id],[class]')].some(x => cmpPattern.test((x.src || '') + ' ' + x.id + ' ' + (typeof x.className === 'string' ? x.className : ''))) || [...document.querySelectorAll('button,[role="button"]')].some(x => /cookie.{0,25}(einstellung|settings)|consent.{0,25}(settings|widerruf)/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.title || '')));
+    return { banner: false, cmpHint, frameHint: frames.some(visible), pageTitle: document.title, pageText: (document.body?.innerText || '').slice(0, 1800), finalUrl: location.href, legalLinks };
+  }
+  const buttonData = best.actions.map(el => {
+    const text = (el.innerText || el.value || el.getAttribute('aria-label') || el.title || '').trim().replace(/\\s+/g, ' ').slice(0, 120);
+    const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+    return { text, rect: { x: r.x, y: r.y, width: r.width, height: r.height }, background: s.backgroundColor, color: s.color, fontSize: parseFloat(s.fontSize), opacity: parseFloat(s.opacity) || 1, el };
+  }).filter(x => x.text);
+  function find(regex) { return buttonData.find(b => regex.test(b.text)); }
+  const accept = buttonData.find(b => /alle akzeptieren|alles akzeptieren|akzeptieren|annehmen|accept all|accept|allow all|agree to all|alle zulassen|zustimmen|i agree|accepter tout/i.test(b.text) && !/nicht|ablehnen|reject|decline|ohne/i.test(b.text));
+  const reject = find(/alle ablehnen|alles ablehnen|ablehnen|reject all|reject|deny all|decline|nur notwendige|nur erforderliche|only necessary|continue without|ohne zustimmung|refuse all|tout refuser/i);
+  const settingsPattern = /einstellungen|settings|preferences|anpassen|customi[sz]e|optionen|manage|verwalten|auswahl|konfigurieren/i;
+  const settings = find(settingsPattern);
+  const bannerLegalLinks = all(best.el).filter(x => x.tagName === 'A' && /^https?:/i.test(x.href || '') && visible(x)).map(el => {
+    const text = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim();
+    const kind = /impressum|imprint|legal notice|anbieterkennzeichnung/i.test(text + ' ' + el.href) ? 'imprint' : /datenschutz|privacy policy|privacy notice|privacy statement/i.test(text + ' ' + el.href) ? 'privacy' : null;
+    const r = el.getBoundingClientRect(), hit = deepHit(r.x + r.width / 2, r.y + r.height / 2);
+    return { kind, text: text.slice(0, 100), href: el.href, clickable: el === hit || el.contains(hit) };
+  }).filter(x => x.kind);
+  if (reject) reject.el.setAttribute('data-consentauge-reject', '1');
+  const plain = b => b && ({ text: b.text, rect: b.rect, background: b.background, color: b.color, fontSize: b.fontSize, opacity: b.opacity });
+  const settingsCandidates = buttonData.filter(b => b !== accept && b !== reject &&
+    !/impressum|imprint|datenschutz|privacy|agb|terms/i.test(b.text) &&
+    !(b.el.tagName === 'A' && b.el.href && /^https?:/i.test(b.el.href) && new URL(b.el.href, location.href).pathname !== location.pathname))
+    .sort((a, b) => Number(settingsPattern.test(b.text)) - Number(settingsPattern.test(a.text)))
+    .map(plain);
+  return { banner: true, pageTitle: document.title, finalUrl: location.href,
+    bannerText: best.text.slice(0, 650), accept: plain(accept), reject: plain(reject), settings: plain(settings), settingsCandidates,
+    legalLinks, bannerLegalLinks,
+    bannerCoverage: Math.min(1, best.el.getBoundingClientRect().width * best.el.getBoundingClientRect().height / (innerWidth * innerHeight)),
+    scrollLocked: ['hidden', 'clip'].includes(getComputedStyle(document.body).overflow) || ['hidden', 'clip'].includes(getComputedStyle(document.documentElement).overflow),
+    buttons: buttonData.slice(0, 12).map(plain), element: { tag: best.el.tagName, id: best.el.id, className: String(best.el.className).slice(0, 160) } };
+})()`;
+
+const SETTINGS_SCRIPT = `(() => {
+  function all(root, depth = 0) {
+    const items = [...root.querySelectorAll('*')];
+    if (depth < 2) for (const el of items) if (el.shadowRoot) items.push(...all(el.shadowRoot, depth + 1));
+    return items;
+  }
+  const nodes = all(document);
+  const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 5 && r.height > 5 && s.display !== 'none' && s.visibility !== 'hidden' && !el.closest('[inert],[aria-hidden="true"]'); };
+  const panels = nodes.filter(el => !el.matches('html,body') && el.matches('[role="dialog"],dialog,[id*="consent" i],[id*="cookie" i],[class*="consent" i],[class*="cookie" i],[id*="uc-" i],[class*="cmp" i],#ccm-control-panel')).filter(visible).sort((a,b) => {
+    const toggles = el => el.querySelectorAll('input[type="checkbox"], [role="switch"], [aria-checked]').length;
+    return toggles(b) - toggles(a) || (a.innerText || '').length - (b.innerText || '').length;
+  });
+  const panel = panels[0];
+  const panelNodes = panel ? all(panel) : nodes;
+  const selectedView = label => panelNodes.some(el => el.matches('button') && (el.innerText || '').trim() === label && (/selected/i.test(String(el.className)) || el.getAttribute('aria-pressed') === 'true'));
+  const purposeView = selectedView('Nach Zweck anzeigen'), partnerView = selectedView('Nach Partner anzeigen');
+  const controls = panelNodes.filter(el => el.matches('input[type="checkbox"], [role="switch"], button[aria-pressed], [aria-checked]')).filter(el => (visible(el) || (el.matches('input[type="checkbox"]') && ([...(el.labels || [])].some(visible) || (el.closest('.ccm-control-panel--purpose') && visible(el.closest('.ccm-control-panel--purpose'))) || (el.closest('label') && visible(el.closest('label')))))) && !el.disabled && el.getAttribute('aria-disabled') !== 'true' && el.getAttribute('aria-readonly') !== 'true').map(el => {
+    const labelledBy = (el.getAttribute('aria-labelledby') || '').split(/\\s+/).map(id => el.getRootNode().getElementById?.(id)?.innerText || '').join(' ');
+    const associatedLabels = el.labels ? [...el.labels].map(label => label.innerText || '').join(' ') : '';
+    const text = [el.getAttribute('aria-label'), labelledBy, associatedLabels, el.closest('label')?.innerText, el.parentElement?.innerText, el.parentElement?.parentElement?.innerText].map(x => (x || '').trim().replace(/\\s+/g, ' ')).find(Boolean)?.slice(0, 220) || '';
+    return { text, category: !!el.closest('.cf3-cat,.ccm-control-panel--purpose,#cn-selects,[id*="categor" i],[class*="categor" i]') || /categoryconsent/i.test(el.getAttribute('data-action-type') || '') };
+  }).filter(x => x.text);
+  const text = (panels.find(x => (x.innerText || '').length < 20000 && (x.innerText || '').length > 30)?.innerText || document.body.innerText || '').slice(0, 20000);
+  const optional = controls.filter(x => !/notwendig|essential|strictly necessary|erforderlich/i.test(x.text));
+  const categories = optional.filter(x => purposeView || x.category || /marketing|werbung|advertising|statistik|statistic|analyse|analytics|funktional|functional|performance|präferenz|preferences|externe medien/i.test(x.text));
+  const services = optional.filter(x => partnerView || /google|facebook|meta|hotjar|tiktok|youtube|microsoft|amazon|linkedin|matomo|pinterest|snapchat/i.test(x.text));
+  return { text, controls: controls.slice(0, 60).map(x => x.text), categoryCount: categories.length, serviceCount: services.length };
+})()`;
+
+const DISCLOSURE_SCRIPT = `(() => {
+  const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 5 && r.height > 5 && s.display !== 'none' && s.visibility !== 'hidden' && !el.closest('[inert],[aria-hidden="true"]'); };
+  function all(root, depth = 0) {
+    const items = [...root.querySelectorAll('*')];
+    if (depth < 2) for (const el of items) if (el.shadowRoot) items.push(...all(el.shadowRoot, depth + 1));
+    return items;
+  }
+  const nodes = all(document);
+  const roots = nodes.filter(el => !el.matches('html,body') && el.matches('dialog[open],[role="dialog"],[id*="cookie" i],[class*="cookie" i],[id*="consent" i],[class*="consent" i],#ccm-control-panel,#ccm-details'))
+    .filter(el => visible(el) && (/cookie|consent|datenschutz|privacy|einwilligung/i.test((el.innerText || '').slice(0, 2000)) || el.matches('#ccm-control-panel,#ccm-details')))
+    .sort((a,b) => {
+      const score = el => (el.matches('dialog[open],[role="dialog"]') ? 20 : 0) + Math.min(30, el.querySelectorAll('input[type="checkbox"],[role="switch"]').length) + el.querySelectorAll('dt,tbody tr,[role="listitem"]').length;
+      return score(b) - score(a);
+    });
+  const root = roots[0];
+  if (!root) return { serviceCount: 0, cookieCount: 0, target: null, panelFound: false };
+  const items = all(root), shown = items.filter(visible);
+  const terms = shown.filter(el => el.matches('dt') && (el.innerText || '').trim().length > 1);
+  const rows = shown.filter(el => el.matches('tbody tr,[role="row"]'));
+  const cookieRows = rows.filter(el => /cookie|domain|anbieter|provider|expiry|ablauf|typ|type/i.test(el.closest('table,[role="table"]')?.innerText?.slice(0, 400) || '') && (el.innerText || '').trim().length > 2);
+  const selectedView = label => shown.some(el => el.matches('button') && (el.innerText || '').trim() === label && (/selected/i.test(String(el.className)) || el.getAttribute('aria-pressed') === 'true'));
+  const purposeView = selectedView('Nach Zweck anzeigen'), partnerView = selectedView('Nach Partner anzeigen');
+  const labelFor = el => (el.closest('label')?.previousElementSibling?.innerText || (el.labels ? [...el.labels].map(x => x.innerText || '').join(' ') : '') || '').trim().replace(/\\s+/g, ' ');
+  const purposeNames = purposeView ? items.filter(el => el.matches('input[type="checkbox"]') && !el.disabled && visible(el.closest('label') || el)).map(labelFor).filter(Boolean) : [];
+  const ccmPurposes = shown.filter(el => el.matches('#ccm-details a[href^="#ccm-purpose-details-"]') && (el.innerText || '').trim().length > 1);
+  const cookieCount = terms.length || cookieRows.length || (purposeNames.length >= 2 ? new Set(purposeNames).size : 0) || (ccmPurposes.length >= 2 ? ccmPurposes.length : 0);
+  const cookieKind = terms.length || cookieRows.length ? 'Cookie-Namen' : purposeNames.length >= 2 || ccmPurposes.length >= 2 ? 'Cookie-Zwecke' : '';
+  const providerLinks = shown.filter(el => el.matches('dd a,tbody a,[role="row"] a,#ccm-details a[href^="#ccm-cookie-details-"]') && (el.innerText || '').trim().length > 1);
+  const providerCells = shown.filter(el => el.matches('td,[role="cell"]') && /anbieter|provider|dienst|service/i.test(el.previousElementSibling?.innerText || ''));
+  const partnerNames = partnerView ? items.filter(el => el.matches('input[type="checkbox"]') && visible(el.closest('label') || el)).map(labelFor).filter(Boolean) : [];
+  const serviceCount = Math.max(new Set([...providerLinks, ...providerCells].map(el => (el.innerText || '').trim()).filter(Boolean)).size, new Set(partnerNames).size);
+  const serviceKind = partnerNames.length ? 'Partner' : serviceCount ? 'Anbieter/Services' : '';
+  const target = shown.filter(el => el.matches('button,[role="tab"],summary,[role="button"]'))
+    .filter(el => /^(cookies|cookie[- ]?liste|verwendete cookies(?: anzeigen)?|cookie details|cookie details anzeigen|nach partner anzeigen|details zu .+)$/i.test((el.getAttribute('aria-label') || el.title || el.innerText || '').trim()))
+    .find(el => el.getAttribute('aria-selected') !== 'true' && el.getAttribute('aria-expanded') !== 'true' && !/selected/i.test(String(el.className)));
+  target?.scrollIntoView({ block: 'center', inline: 'nearest' });
+  const r = target?.getBoundingClientRect();
+  return { serviceCount, cookieCount, serviceKind, cookieKind, panelFound: true,
+    target: r ? { text: (target.innerText || target.getAttribute('aria-label') || '').trim().slice(0, 80), rect: { x:r.x, y:r.y, width:r.width, height:r.height } } : null };
+})()`;
+
+const WITHDRAW_SCRIPT = `(() => {
+  const pattern = /cookie.{0,25}(einstellung|settings|preferences|auswahl)|consent.{0,25}(settings|widerruf)|einwilligung.{0,25}(widerrufen|ändern|einstellung)|datenschutz.{0,15}einstellung/i;
+  function all(root, depth = 0) {
+    const items = [...root.querySelectorAll('*')];
+    if (depth < 2) for (const el of items) if (el.shadowRoot) items.push(...all(el.shadowRoot, depth + 1));
+    return items;
+  }
+  function deepHit(x, y) {
+    let hit = document.elementFromPoint(x, y);
+    while (hit?.shadowRoot?.elementFromPoint(x, y)) hit = hit.shadowRoot.elementFromPoint(x, y);
+    return hit;
+  }
+  const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 8 && r.height > 8 && s.display !== 'none' && s.visibility !== 'hidden' && !el.closest('[inert],[aria-hidden="true"]'); };
+  const candidates = all(document).filter(el => el.matches('a,button,[role="button"]')).filter(visible).map(el => ({ el, text: (el.getAttribute('aria-label') || el.title || el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 140) })).filter(x => pattern.test(x.text) || x.el.matches('a[href*="CCM.openWidget" i]'));
+  if (!candidates.length) return null;
+  let fallback = null;
+  for (const target of candidates) {
+    target.el.scrollIntoView({ block: 'center' });
+    const r = target.el.getBoundingClientRect(), hit = deepHit(r.x + r.width/2, r.y + r.height/2);
+    const found = { text: target.text, clickable: target.el === hit || target.el.contains(hit), rect: { x:r.x, y:r.y, width:r.width, height:r.height } };
+    if (found.clickable) return found;
+    fallback ||= found;
+  }
+  return fallback;
+})()`;
+
+function check(id, label, status, evidence) { return { id, label, status, evidence }; }
+function hostMatches(host, domain) { return host === domain || host.endsWith(`.${domain}`); }
+function providerFor(value) {
+  try { const host = new URL(value).hostname; return PROVIDERS.find(p => p.domains.some(d => hostMatches(host, d))); }
+  catch { return null; }
+}
+function firedRequest(value) {
+  try {
+    const parsed = new URL(value), host = parsed.hostname, resource = parsed.pathname;
+    if (hostMatches(host, 'google-analytics.com') && /\/((g|j)\/)?collect\b/i.test(resource)) return 'Google Analytics';
+    if (hostMatches(host, 'facebook.com') && /\/tr\/?$/i.test(resource)) return 'Meta/Facebook';
+    if ((hostMatches(host, 'doubleclick.net') || hostMatches(host, 'googleadservices.com')) && /\/(pagead|activityi|conversion)/i.test(resource)) return 'Google Ads';
+    if (hostMatches(host, 'clarity.ms') && /\/collect/i.test(resource)) return 'Microsoft Clarity';
+    if (hostMatches(host, 'hotjar.com') && /\/(api|track|events)/i.test(resource)) return 'Hotjar';
+    if (hostMatches(host, 'tiktok.com') && /\/api\/v\d+\/pixel(?:\/|$)/i.test(resource)) return 'TikTok';
+    if (hostMatches(host, 'snapchat.com') && /\/(p|pixel)/i.test(resource)) return 'Snapchat';
+    return null;
+  } catch { return null; }
+}
+
+function trackingEndpoints(requests) {
+  const seen = new Set();
+  return requests.map(request => {
+    const provider = firedRequest(request);
+    if (!provider) return null;
+    try {
+      const parsed = new URL(request);
+      const endpoint = `${parsed.origin}${parsed.pathname}`;
+      const key = `${provider}|${endpoint}`;
+      if (seen.has(key)) return null;
+      seen.add(key);
+      return { provider, endpoint };
+    } catch { return null; }
+  }).filter(Boolean);
+}
+
+function trackingScriptLoads(requests) {
+  const seen = new Set();
+  return requests.map(request => {
+    try {
+      const parsed = new URL(request), host = parsed.hostname, resource = parsed.pathname;
+      let provider = null;
+      if (hostMatches(host, 'bat.bing.com') && /\/bat\.js$/i.test(resource)) provider = 'Microsoft Advertising UET';
+      else if ((hostMatches(host, 'static.klaviyo.com') && /\/onsite\/js\//i.test(resource)) || (hostMatches(host, 'a.klaviyo.com') && /\/media\/js\/onsite\//i.test(resource))) provider = 'Klaviyo';
+      else if (hostMatches(host, 'cdn.ablyft.com') && /\/s\/[^/]+\.js$/i.test(resource)) provider = 'ABlyft';
+      else if (/\/tracifyv2\.js$/i.test(resource)) provider = 'Tracify';
+      else if (hostMatches(host, 'collector.api.adtribute.io') && /\/client\.js$/i.test(resource)) provider = 'Adtribute';
+      if (!provider) return null;
+      const endpoint = `${parsed.origin}${parsed.pathname}`, key = `${provider}|${endpoint}`;
+      if (seen.has(key)) return null;
+      seen.add(key);
+      return { provider, endpoint };
+    } catch { return null; }
+  }).filter(Boolean);
+}
+
+function thirdPartyHosts(requests, pageUrl) {
+  let pageHost;
+  try { pageHost = new URL(pageUrl).hostname.toLowerCase(); } catch { return []; }
+  const suffixes = new Set(['co.uk', 'org.uk', 'com.au', 'co.at', 'com.ch']);
+  const base = host => {
+    const parts = host.split('.');
+    const length = suffixes.has(parts.slice(-2).join('.')) ? 3 : 2;
+    return parts.slice(-length).join('.');
+  };
+  const pageBase = base(pageHost);
+  const found = new Set();
+  for (const request of requests) {
+    try {
+      const parsed = new URL(request);
+      if (!['http:', 'https:'].includes(parsed.protocol)) continue;
+      const host = parsed.hostname.toLowerCase();
+      if (host !== pageHost && base(host) !== pageBase) found.add(host);
+    } catch {}
+  }
+  return [...found];
+}
+
+function challengeReason(snapshot, documentStatus) {
+  if (snapshot.banner) return '';
+  const title = snapshot.pageTitle || '';
+  const body = snapshot.pageText || '';
+  if (/human verification|just a moment|attention required|access denied|security check|bot detection|captcha|mensch.*(prüf|verifiz)|sicherheitsüberprüfung/i.test(title)) return `Zugriffsschutz statt Zielseite geladen: ${title}.`;
+  if (/lassen sie uns prüfen, ob sie ein mensch sind|verify you are human|checking your browser|captcha|ungewöhnliche aktivität/i.test(body)) return 'Zugriffsschutz/CAPTCHA statt Zielseite geladen.';
+  if (documentStatus === 403 || documentStatus === 429 || documentStatus === 503) return `Zielseite antwortet mit HTTP ${documentStatus}; Bannerprüfung nicht möglich.`;
+  return '';
+}
+
+async function inspect(cdp) {
+  const value = await cdp.send('Runtime.evaluate', { expression: INSPECT_SCRIPT, returnByValue: true, awaitPromise: true });
+  if (value.exceptionDetails || !value.result?.value) throw new Error('Seiteninhalt konnte nicht gelesen werden.');
+  return value.result.value;
+}
+async function evaluate(cdp, expression) {
+  const value = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  return value.result?.value;
+}
+async function consentState(cdp, url) {
+  const pattern = /cookie|consent|privacy|choice|opt[-_]?|cmp|didomi|onetrust|usercentrics|euconsent|tcf/i;
+  const state = {};
+  try {
+    const host = new URL(url).hostname;
+    const allCookies = (await cdp.send('Network.getAllCookies')).cookies || [];
+    for (const cookie of allCookies) if (pattern.test(cookie.name) && (host === cookie.domain.replace(/^\./, '') || host.endsWith(`.${cookie.domain.replace(/^\./, '')}`))) state[`cookie:${cookie.name}`] = cookie.value;
+  } catch {}
+  try {
+    const local = await evaluate(cdp, `(() => {
+      const pattern = /cookie|consent|privacy|choice|opt[-_]?|cmp|didomi|onetrust|usercentrics|euconsent|tcf/i;
+      const result = {};
+      for (const store of [localStorage, sessionStorage]) for (let i = 0; i < store.length; i++) {
+        const key = store.key(i);
+        if (pattern.test(key)) result[key] = store.getItem(key);
+      }
+      return result;
+    })()`);
+    Object.assign(state, local || {});
+  } catch {}
+  return state;
+}
+function persistedConsent(before, after, reloaded) {
+  return Object.keys(after).some(key => before[key] !== after[key] && after[key] === reloaded[key]);
+}
+async function reopenConsent(cdp, signal) {
+  const control = await evaluate(cdp, WITHDRAW_SCRIPT);
+  if (!control) return { worked: false, evidence: 'Kein Widerrufslink oder Sticky-Button gefunden.' };
+  const priorSettings = await evaluate(cdp, SETTINGS_SCRIPT);
+  if (!control.clickable || !await clickRect(cdp, control.rect)) return { worked: false, evidence: `„${control.text}“ ist nicht frei anklickbar.` };
+  await delay(650, undefined, { signal });
+  const reopened = await inspect(cdp);
+  const openedSettings = await evaluate(cdp, SETTINGS_SCRIPT);
+  const worked = reopened.banner || (openedSettings?.controls?.length || 0) > (priorSettings?.controls?.length || 0);
+  return { worked, evidence: `„${control.text}“ ${worked ? 'öffnet die Consent-Einstellungen.' : 'öffnet keine erkennbaren Consent-Einstellungen.'}` };
+}
+async function clickRect(cdp, rect) {
+  if (!rect) return false;
+  const x = Math.round(rect.x + rect.width / 2), y = Math.round(rect.y + rect.height / 2);
+  if (x < 0 || y < 0 || x > 1440 || y > 900) return false;
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+  return true;
+}
+async function navigate(cdp, url, signal, wait = 1600) {
+  if (cdp.security) cdp.security.blockedNavigation = null;
+  const result = await cdp.send('Page.navigate', { url });
+  if (result.errorText) throw new Error(result.errorText);
+  await delay(wait, undefined, { signal });
+  if (cdp.security?.blockedNavigation) throw new Error(cdp.security.blockedNavigation);
+}
+async function resetConsent(cdp, url, signal) {
+  await navigate(cdp, 'about:blank', signal, 150);
+  try { await cdp.send('Network.clearBrowserCookies'); } catch {}
+  try { await cdp.send('Storage.clearDataForOrigin', { origin: new URL(url).origin, storageTypes: 'all' }); } catch {}
+  await navigate(cdp, url, signal, 2200);
+  let snapshot;
+  for (let i = 0; i < 8; i++) {
+    snapshot = await inspect(cdp);
+    if (snapshot.banner || (i >= 2 && !snapshot.cmpHint && !snapshot.frameHint)) break;
+    if (i < 7) await delay(1200, undefined, { signal });
+  }
+  return snapshot;
+}
+async function actionTest(cdp, url, key, signal) {
+  let before = await resetConsent(cdp, url, signal);
+  if (!before.banner) before = await resetConsent(cdp, url, signal);
+  const button = before[key];
+  if (!button) return { worked: before.banner ? false : null, reason: before.banner ? `Schaltfläche „${key === 'accept' ? 'Akzeptieren' : 'Ablehnen'}“ fehlt.` : 'CMP-Banner in dieser Testsitzung nicht geladen.' };
+  const stateBefore = await consentState(cdp, url);
+  if (!await clickRect(cdp, button.rect)) return { worked: null, reason: 'Schaltfläche liegt außerhalb des sichtbaren Bereichs.' };
+  await delay(1100, undefined, { signal });
+  const after = await inspect(cdp);
+  const dismissed = !after.banner;
+  if (!dismissed) return { worked: false, reason: 'Banner bleibt nach Klick sichtbar.' };
+  const stateAfter = await consentState(cdp, url);
+  await navigate(cdp, url, signal, 2800);
+  const reloaded = await inspect(cdp);
+  if (reloaded.banner) return { worked: false, reason: 'Banner erscheint nach dem Neuladen erneut.' };
+  const stateReloaded = await consentState(cdp, url);
+  const stored = persistedConsent(stateBefore, stateAfter, stateReloaded);
+  if (stored) return { worked: true, reason: 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.' };
+  const reopened = await reopenConsent(cdp, signal);
+  return { worked: reopened.worked ? true : null, reason: reopened.worked ? 'Banner verschwindet; der Sticky-Button öffnet die CMP nach dem Neuladen.' : 'Banner verschwindet, aber die Speicherung war nicht verifizierbar.' };
+}
+
+function evaluateChecks({ snapshot, initialRequests, settings, settingsOpenedVia, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction }) {
+  const tracking = trackingEndpoints(initialRequests);
+  const scriptLoads = trackingScriptLoads(initialRequests);
+  const externalHosts = thirdPartyHosts(initialRequests, snapshot.finalUrl);
+  const cmpUnobserved = !snapshot.banner && (snapshot.cmpHint || snapshot.frameHint);
+  const checks = [];
+  const trackingDetail = tracking.slice(0, 4).map(item => `${item.provider} (${item.endpoint})`).join(', ');
+  const scriptDetail = scriptLoads.slice(0, 5).map(item => `${item.provider} (${item.endpoint})`).join(', ');
+  const trackingEvidence = [tracking.length ? `Tracking-Anfragen vor Zustimmung: ${trackingDetail}.` : '', scriptLoads.length ? `Tracking-/Marketing-Skripte vor Zustimmung geladen: ${scriptDetail}. Ein Skriptabruf belegt für sich allein keinen gesendeten Tracking-Event.` : ''].filter(Boolean).join(' ');
+  const otherHosts = externalHosts.filter(host => !tracking.some(item => new URL(item.endpoint).hostname === host) && !scriptLoads.some(item => new URL(item.endpoint).hostname === host));
+  const externalEvidence = otherHosts.length ? `Weitere externe Hosts vor Zustimmung: ${otherHosts.slice(0, 5).join(', ')}${otherHosts.length > 5 ? ` und ${otherHosts.length - 5} weitere` : ''}. Art und Zweck dieser Anfragen müssen geprüft werden.` : '';
+  checks.push(check('trackers', 'Drittanbieter vor Zustimmung', cmpUnobserved ? 'unknown' : tracking.length || scriptLoads.length ? 'fail' : otherHosts.length ? 'unknown' : 'pass',
+    cmpUnobserved ? `CMP im Test-Browser nicht sichtbar; ${trackingEvidence || externalEvidence || 'keine bekannten Tracking-Anfragen oder -Skripte erfasst'}. Verhalten mit sichtbarem Banner manuell prüfen.` : trackingEvidence || externalEvidence || 'Keine externen Hosts oder bekannten Tracking-Anfragen im Beobachtungsfenster erkannt.'));
+  checks.push(check('banner', 'Consent-Banner vorhanden', snapshot.banner ? 'pass' : cmpUnobserved ? 'unknown' : 'fail', snapshot.banner ? `Sichtbares Banner: ${snapshot.element.tag.toLowerCase()}${snapshot.element.id ? `#${snapshot.element.id}` : ''}.` : cmpUnobserved ? 'CMP-Code erkannt, aber kein sichtbares Banner im Test-Browser; manuell prüfen.' : 'Kein sichtbares Consent-Banner erkannt.'));
+  let buttonsStatus = 'unknown', buttonsEvidence = 'Interaktive Prüfung deaktiviert.';
+  if (!snapshot.banner || !snapshot.accept || !snapshot.reject) {
+    buttonsStatus = cmpUnobserved ? 'unknown' : 'fail';
+    buttonsEvidence = cmpUnobserved ? 'CMP-Banner im Test-Browser nicht sichtbar; Schaltflächen nicht prüfbar.' : `Erste Ebene: Annahme-Button ${snapshot.accept ? `„${snapshot.accept.text}“ vorhanden` : 'fehlt'}, Ablehnen ${snapshot.reject ? `„${snapshot.reject.text}“ vorhanden` : 'fehlt'}.`;
+  } else if (interaction) {
+    buttonsStatus = accept?.worked === true && reject?.worked === true ? 'pass' : accept?.worked === null || reject?.worked === null ? 'unknown' : 'fail';
+    buttonsEvidence = `Akzeptieren: ${accept?.reason || 'nicht geprüft'} Ablehnen: ${reject?.reason || 'nicht geprüft'}`;
+  }
+  checks.push(check('buttons', 'Akzeptieren und Ablehnen funktionieren', buttonsStatus, buttonsEvidence));
+  let parity = 'unknown', parityEvidence = 'Beide Schaltflächen müssen sichtbar sein.';
+  if (snapshot.accept && snapshot.reject) {
+    const a = snapshot.accept, r = snapshot.reject;
+    const area = r.rect.width * r.rect.height / Math.max(1, a.rect.width * a.rect.height);
+    const font = r.fontSize / Math.max(1, a.fontSize);
+    const sameFill = a.background === r.background;
+    parity = area < .55 || font < .8 || r.opacity < .65 ? 'fail' : area >= .85 && font >= .95 && r.opacity >= .9 && sameFill ? 'pass' : 'unknown';
+    parityEvidence = `Ablehnen gegenüber Akzeptieren: ${Math.round(area * 100)} % Fläche, ${Math.round(font * 100)} % Schriftgröße. ${sameFill ? 'Gleiche Hintergrundfarbe.' : 'Unterschiedliche Gestaltung; manuell prüfen.'}`;
+  }
+  checks.push(check('parity', 'Buttons gleichwertig gestaltet', parity, parityEvidence));
+  const disclosed = disclosureProbe?.serviceCount > 0 && disclosureProbe?.cookieCount > 0;
+  checks.push(check('disclosure', 'Listen für Services und Cookies vorhanden', disclosed ? 'pass' : 'unknown',
+    disclosed ? `CMP zeigt eine Liste für ${disclosureProbe.cookieKind || 'Cookies/Zwecke'} mit ${disclosureProbe.cookieCount} Einträgen und eine Liste für ${disclosureProbe.serviceKind || 'Anbieter/Services'} mit ${disclosureProbe.serviceCount} Einträgen. Die Vollständigkeit wird nicht bewertet.` :
+      disclosureProbe?.panelFound ? `Geöffnete CMP-Details: ${disclosureProbe?.serviceCount || 0} Anbieter-/Service-Einträge und ${disclosureProbe?.cookieCount || 0} Cookie-/Zweck-Einträge erkannt; fehlende Liste manuell prüfen.` : 'CMP-Details konnten nicht geöffnet oder gelesen werden.'));
+  const links = snapshot.bannerLegalLinks || [];
+  const legal = ['imprint', 'privacy'].map(kind => links.find(x => x.kind === kind && x.clickable));
+  const legalLinksStatus = cmpUnobserved ? 'unknown' : legal.every(Boolean) ? 'pass' : 'fail';
+  checks.push(check('legalLinks', 'Impressum und Datenschutz im Banner anklickbar', legalLinksStatus, `Direkt im Banner: Impressum ${legal[0] ? 'anklickbar' : 'fehlt oder nicht anklickbar'}; Datenschutz ${legal[1] ? 'anklickbar' : 'fehlt oder nicht anklickbar'}${cmpUnobserved ? '; CMP-Banner war nicht sichtbar' : ''}.`));
+  const viewValues = ['imprint', 'privacy'].map(kind => legalViews[kind]);
+  const viewStatus = cmpUnobserved ? 'unknown' : viewValues.some(x => x?.status === 'fail') ? 'fail' : viewValues.every(x => x?.status === 'pass') ? 'pass' : 'unknown';
+  checks.push(check('legalViews', 'Rechtstexte ohne Blockade lesbar', viewStatus, `Impressum: ${legalViews.imprint?.evidence || 'nicht prüfbar'} Datenschutz: ${legalViews.privacy?.evidence || 'nicht prüfbar'}${cmpUnobserved ? ' CMP-Banner war im Test-Browser nicht sichtbar; Blockade daher nicht verifiziert.' : ''}`));
+  const granular = settings?.categoryCount || settings?.serviceCount ? 'pass' : 'unknown';
+  checks.push(check('granularity', 'Granulare Auswahl möglich', granular, settings && (settings.categoryCount || settings.serviceCount) ?
+    `${settingsOpenedVia ? `Über „${settingsOpenedVia}“ erreichbar: ` : ''}${settings.categoryCount} Kategorie-Schalter und ${settings.serviceCount} Service-Schalter erkannt.` :
+    cmpUnobserved ? 'CMP-Einstellungen im Test-Browser nicht sichtbar.' : interaction ? 'Keine granulare Auswahl in den geprüften Banner-Ansichten verifiziert; manuell prüfen.' : 'Interaktive Prüfung deaktiviert.'));
+  const withdrawStatus = !interaction ? 'unknown' : !accept?.worked ? 'unknown' : withdrawal?.worked ? 'pass' : 'fail';
+  checks.push(check('withdrawal', 'Einwilligung einfach widerrufbar', withdrawStatus, withdrawal?.evidence || (withdrawalLink ? `Link „${withdrawalLink.text}“ ${withdrawalLink.clickable ? 'im Test-Browser anklickbar' : 'vorhanden, aber nicht frei anklickbar'}; Öffnung nach Zustimmung nicht geprüft.` : interaction ? 'Kein Einstellungslink nach Zustimmung verifiziert.' : 'Interaktive Prüfung deaktiviert.')));
+  return checks;
+}
+
+async function scanSite(url, { interaction = true, signal } = {}) {
+  if (cloudMode) await assertPublicUrl(url);
+  const session = await launch(signal);
+  const { cdp } = session;
+  let stage = 'Browser vorbereiten';
+  let phase = 'initial';
+  let documentStatus = 0;
+  let screenshot = null;
+  const initialRequests = [], acceptedRequests = [];
+  cdp.on('Network.responseReceived', params => { if (params.type === 'Document') documentStatus = params.response?.status || 0; });
+  cdp.on('Network.requestWillBeSent', params => {
+    const request = params.request?.url;
+    if (!request) return;
+    if (phase === 'initial') initialRequests.push(request);
+    if (phase === 'accepted') acceptedRequests.push(request);
+  });
+  try {
+    stage = 'Network.enable';
+    await cdp.send('Network.enable');
+    stage = 'Viewport setzen';
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    stage = 'Startseite laden';
+    await navigate(cdp, url, signal, 2800);
+    stage = 'Banner erkennen';
+    let snapshot;
+    for (let i = 0; i < 8; i++) {
+      snapshot = await inspect(cdp);
+      if (snapshot.banner || (i >= 2 && !snapshot.cmpHint && !snapshot.frameHint)) break;
+      if (i < 7) await delay(1200, undefined, { signal });
+    }
+    phase = 'other';
+    try {
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 70, captureBeyondViewport: false });
+      screenshot = `${randomUUID()}.jpg`;
+      fs.writeFileSync(path.join(screenshotDir, screenshot), Buffer.from(shot.data, 'base64'));
+    } catch {}
+    const challenge = challengeReason(snapshot, documentStatus);
+    if (challenge) return { url, finalUrl: snapshot.finalUrl, title: snapshot.pageTitle, checkedAt: new Date().toISOString(), checks: [], screenshot, bannerText: '', status: 'blocked', error: challenge };
+    const withdrawalLink = await evaluate(cdp, WITHDRAW_SCRIPT);
+    let settings = null, disclosureProbe = null, settingsOpenedVia = null;
+    if (interaction && snapshot.banner) {
+      stage = 'Einstellungen prüfen';
+      const candidateLabels = [...new Set((snapshot.settingsCandidates?.length ? snapshot.settingsCandidates : snapshot.settings ? [snapshot.settings] : []).map(button => button.text))];
+      for (let index = 0; index < candidateLabels.length; index++) {
+        const current = index ? await resetConsent(cdp, url, signal) : snapshot;
+        const candidate = current.settingsCandidates?.find(button => button.text === candidateLabels[index]) ||
+          (current.settings?.text === candidateLabels[index] ? current.settings : null);
+        if (!candidate || !await clickRect(cdp, candidate.rect)) continue;
+        let currentSettings = null, currentDisclosure = null;
+        for (let attempt = 0; attempt < 6; attempt++) {
+          await delay(attempt ? 400 : 650, undefined, { signal });
+          currentSettings = await evaluate(cdp, SETTINGS_SCRIPT);
+          currentDisclosure = await evaluate(cdp, DISCLOSURE_SCRIPT);
+          if (currentSettings?.categoryCount || currentSettings?.serviceCount || currentDisclosure?.target) break;
+        }
+        if (currentDisclosure?.target) {
+          let clickedList = false;
+          for (let attempt = 0; attempt < 4 && !clickedList; attempt++) {
+            await delay(350, undefined, { signal });
+            const ready = await evaluate(cdp, DISCLOSURE_SCRIPT);
+            clickedList = await clickRect(cdp, ready?.target?.rect);
+          }
+          if (clickedList) {
+            let openedList = null;
+            for (let attempt = 0; attempt < 4; attempt++) {
+              await delay(400, undefined, { signal });
+              openedList = await evaluate(cdp, DISCLOSURE_SCRIPT);
+              if ((openedList?.cookieCount || 0) > currentDisclosure.cookieCount || (openedList?.serviceCount || 0) > currentDisclosure.serviceCount) break;
+            }
+            currentDisclosure = { panelFound: true, cookieCount: Math.max(currentDisclosure.cookieCount, openedList?.cookieCount || 0), serviceCount: Math.max(currentDisclosure.serviceCount, openedList?.serviceCount || 0),
+              cookieKind: currentDisclosure.cookieCount ? currentDisclosure.cookieKind : openedList?.cookieKind, serviceKind: currentDisclosure.serviceCount ? currentDisclosure.serviceKind : openedList?.serviceKind };
+          }
+        }
+        if ((currentSettings?.categoryCount || 0) + (currentSettings?.serviceCount || 0) > (settings?.categoryCount || 0) + (settings?.serviceCount || 0)) {
+          settings = currentSettings;
+          settingsOpenedVia = candidate.text;
+        }
+        if ((currentDisclosure?.cookieCount || 0) + (currentDisclosure?.serviceCount || 0) > (disclosureProbe?.cookieCount || 0) + (disclosureProbe?.serviceCount || 0)) disclosureProbe = currentDisclosure;
+        else if (!disclosureProbe && currentDisclosure?.panelFound) disclosureProbe = currentDisclosure;
+        if (settings?.categoryCount && disclosureProbe?.serviceCount && disclosureProbe?.cookieCount) break;
+      }
+    }
+    const legalViews = {};
+    stage = 'Rechtstexte prüfen';
+    for (const kind of ['imprint', 'privacy']) {
+      const link = snapshot.legalLinks?.find(x => x.kind === kind && x.clickable);
+      if (!link) { legalViews[kind] = { status: 'unknown', evidence: 'Kein frei anklickbarer Link gefunden.' }; continue; }
+      try {
+        documentStatus = 0;
+        await navigate(cdp, link.href, signal, 1500);
+        const legalPage = await inspect(cdp);
+        const legalChallenge = challengeReason(legalPage, documentStatus);
+        const blocked = legalPage.banner && (legalPage.bannerCoverage > .42 || legalPage.scrollLocked && legalPage.bannerCoverage > .25);
+        const invalid = documentStatus >= 400;
+        legalViews[kind] = legalChallenge ? { status: 'unknown', evidence: legalChallenge } : { status: blocked || invalid ? 'fail' : 'pass', evidence: invalid ? `Seite antwortet mit HTTP ${documentStatus}.` : blocked ? 'Banner verdeckt einen großen Teil der Seite.' : 'Seite geladen und nicht großflächig verdeckt.' };
+      } catch (error) { legalViews[kind] = { status: 'unknown', evidence: `Seite konnte nicht geprüft werden: ${error.message}.` }; }
+    }
+    let accept = null, reject = null, withdrawal = null, cookies = [];
+    if (interaction && snapshot.banner) {
+      stage = 'Akzeptieren testen';
+      let beforeAccept = await resetConsent(cdp, url, signal);
+      if (!beforeAccept.banner) beforeAccept = await resetConsent(cdp, url, signal);
+      if (beforeAccept.accept) {
+        const stateBefore = await consentState(cdp, url);
+        phase = 'accepted';
+        await clickRect(cdp, beforeAccept.accept.rect);
+        await delay(1400, undefined, { signal });
+        const after = await inspect(cdp);
+        if (after.banner) accept = { worked: false, reason: 'Banner bleibt nach Klick sichtbar.' };
+        else {
+          const stateAfter = await consentState(cdp, url);
+          try { cookies = (await cdp.send('Network.getAllCookies')).cookies || []; } catch {}
+          stage = 'Widerruf direkt nach Zustimmung prüfen';
+          const immediateWithdrawal = await reopenConsent(cdp, signal);
+          await navigate(cdp, url, signal, 2800);
+          try {
+            const reloadedCookies = (await cdp.send('Network.getAllCookies')).cookies || [];
+            cookies = [...new Map([...cookies, ...reloadedCookies].map(cookie => [`${cookie.domain}|${cookie.path}|${cookie.name}`, cookie])).values()];
+          } catch {}
+          const reloaded = await inspect(cdp);
+          if (reloaded.banner) accept = { worked: false, reason: 'Banner erscheint nach dem Neuladen erneut.' };
+          else {
+            const stateReloaded = await consentState(cdp, url);
+            const stored = persistedConsent(stateBefore, stateAfter, stateReloaded);
+            stage = 'Widerruf prüfen';
+            withdrawal = immediateWithdrawal.worked ? immediateWithdrawal : await reopenConsent(cdp, signal);
+            accept = { worked: stored || withdrawal.worked ? true : null, reason: stored ? 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.' : withdrawal.worked ? 'Banner verschwindet; der Sticky-Button öffnet die CMP nach dem Neuladen.' : 'Banner verschwindet, aber die Speicherung war nicht verifizierbar.' };
+          }
+        }
+        phase = 'other';
+      } else accept = { worked: beforeAccept.banner ? false : null, reason: beforeAccept.banner ? 'Schaltfläche „Akzeptieren“ fehlt.' : 'CMP-Banner in dieser Testsitzung nicht geladen.' };
+      stage = 'Ablehnen in frischer Sitzung testen';
+      const rejectSession = await launch(signal);
+      try {
+        await rejectSession.cdp.send('Network.enable');
+        await rejectSession.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        reject = await actionTest(rejectSession.cdp, url, 'reject', signal);
+      } finally { await rejectSession.stop(); }
+    }
+    const checks = evaluateChecks({ snapshot, initialRequests, settings, settingsOpenedVia, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction });
+    return { url, finalUrl: snapshot.finalUrl, title: snapshot.pageTitle, checkedAt: new Date().toISOString(), checks,
+      screenshot, bannerText: snapshot.bannerText || '', buttons: snapshot.buttons || [],
+      diagnostics: { initialTrackingEndpoints: trackingEndpoints(initialRequests), initialTrackingScripts: trackingScriptLoads(initialRequests),
+        thirdPartyHosts: thirdPartyHosts(initialRequests, snapshot.finalUrl),
+        observedProviders: [...new Set(acceptedRequests.map(providerFor).filter(Boolean).map(x => x.name))], observedCookieNames: cookies.map(x => x.name).slice(0, 80), requestCount: initialRequests.length },
+      score: checks.every(c => c.status !== 'unknown') ? Math.round(100 * checks.filter(c => c.status === 'pass').length / checks.length) : null,
+      status: 'complete' };
+  } catch (error) {
+    if (screenshot) { try { fs.unlinkSync(path.join(screenshotDir, screenshot)); } catch {} }
+    throw new Error(`${stage}: ${error.message}`);
+  }
+  finally { await session.stop(); }
+}
+
+module.exports = { scanSite, browserPath, evaluateChecks, firedRequest, trackingEndpoints, trackingScriptLoads, thirdPartyHosts, challengeReason, scripts: { inspect: INSPECT_SCRIPT, settings: SETTINGS_SCRIPT, disclosure: DISCLOSURE_SCRIPT, withdrawal: WITHDRAW_SCRIPT } };

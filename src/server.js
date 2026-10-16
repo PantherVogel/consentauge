@@ -1,0 +1,187 @@
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { timingSafeEqual } = require('node:crypto');
+const { loadConfig } = require('./config');
+const { getState, save, id, screenshotDir } = require('./store');
+const { parseInput, isExcluded } = require('./import');
+const { scanSite, browserPath } = require('./scanner');
+const { createRunManager } = require('./runs');
+const { csvCell } = require('./export');
+const discovery = require('./discovery');
+
+const config = loadConfig();
+const PUBLIC = path.join(__dirname, '..', 'public');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.jpg': 'image/jpeg', '.png': 'image/png', '.svg': 'image/svg+xml' };
+const RESPONSE_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer', 'Cross-Origin-Resource-Policy': 'same-origin', 'Cache-Control': 'no-store' };
+
+function json(res, status, data) {
+  res.writeHead(status, { ...RESPONSE_HEADERS, 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(data));
+}
+
+function sendFile(res, file) {
+  fs.readFile(file, (error, content) => {
+    if (error) return json(res, 404, { error: 'Datei nicht gefunden.' });
+    res.writeHead(200, { ...RESPONSE_HEADERS, 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
+    res.end(content);
+  });
+}
+
+async function body(req) {
+  if (!req.headers['content-type']?.startsWith('application/json')) throw new Error('JSON erwartet.');
+  const parts = []; let size = 0;
+  for await (const part of req) {
+    size += part.length;
+    if (size > 18 * 1024 * 1024) throw new Error('Anfrage ist zu groß.');
+    parts.push(part);
+  }
+  return JSON.parse(Buffer.concat(parts).toString('utf8') || '{}');
+}
+
+function publicState() {
+  const state = getState();
+  const running = runs.progress();
+  return { ...state, sites: state.sites.map(site => ({ ...site, excluded: isExcluded(site.url, state.exclusions) })),
+    running: running && { id: running.id, total: running.total, completed: running.completed, current: running.current, stopRequested: running.stopRequested },
+    capabilities: { browser: !!browserPath(), brave: !!process.env.BRAVE_SEARCH_API_KEY } };
+}
+
+function addSites(items) {
+  const state = getState();
+  const known = new Set(state.sites.map(s => s.url));
+  let added = 0, excluded = 0;
+  for (const item of items) {
+    if (isExcluded(item.url, state.exclusions)) { excluded++; continue; }
+    if (known.has(item.url)) continue;
+    state.sites.push({ id: id(), ...item, status: 'pending', result: null, addedAt: new Date().toISOString() });
+    known.add(item.url); added++;
+  }
+  save();
+  return { added, excluded, duplicates: items.length - added - excluded };
+}
+
+function removeScreenshot(site) {
+  const filename = site.result?.screenshot;
+  if (/^[\da-f-]+\.jpg$/.test(filename || '')) {
+    try { fs.unlinkSync(path.join(screenshotDir, filename)); } catch {}
+  }
+}
+
+function eligible(site, filters) {
+  if (isExcluded(site.url, getState().exclusions)) return false;
+  if (filters?.industry && !(site.industry || '').toLowerCase().includes(filters.industry.toLowerCase())) return false;
+  if (filters?.size && !(site.size || '').toLowerCase().includes(filters.size.toLowerCase())) return false;
+  if (filters?.revenue && !(site.revenue || '').toLowerCase().includes(filters.revenue.toLowerCase())) return false;
+  return true;
+}
+
+const runs = createRunManager({ getState, save, id, scanSite, isExcluded, removeScreenshot });
+
+function authenticated(req) {
+  if (!config.cloud) return true;
+  const value = req.headers.authorization || '';
+  if (!value.startsWith('Basic ') || value.length > 4096) return false;
+  const supplied = Buffer.from(value.slice(6), 'base64');
+  const expected = Buffer.from(`admin:${config.password}`);
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+}
+
+function denyAuthentication(res) {
+  res.writeHead(401, { ...RESPONSE_HEADERS, 'WWW-Authenticate': 'Basic realm="ConsentAuge", charset="UTF-8"',
+    'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify({ error: 'Anmeldung erforderlich.' }));
+}
+
+function exportData(res, format) {
+  const sites = getState().sites;
+  if (format === 'json') {
+    res.writeHead(200, { ...RESPONSE_HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="consentauge-ergebnisse.json"' });
+    return res.end(JSON.stringify(sites, null, 2));
+  }
+  const ids = ['trackers', 'banner', 'buttons', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal'];
+  const header = ['URL', 'Unternehmen', 'Branche', 'Unternehmensgröße', 'Umsatz', 'Status', 'Geprüft am', 'Erfüllt (von 9)', ...ids];
+  const rows = sites.map(s => [s.url, s.name, s.industry, s.size, s.revenue, s.status, s.result?.checkedAt, s.result?.checks?.filter(c => c.status === 'pass').length || 0, ...ids.map(k => s.result?.checks?.find(c => c.id === k)?.status || '')]);
+  res.writeHead(200, { ...RESPONSE_HEADERS, 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="consentauge-ergebnisse.csv"' });
+  res.end('\uFEFF' + [header, ...rows].map(row => row.map(csvCell).join(';')).join('\r\n'));
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    if (req.method === 'GET' && req.url === '/healthz') return json(res, 200, { status: 'ok' });
+    if (!config.allowedHosts.includes(req.headers.host)) return json(res, 403, { error: 'Host nicht erlaubt.' });
+    if (!authenticated(req)) return denyAuthentication(res);
+    const url = new URL(req.url, config.publicOrigin || `http://127.0.0.1:${config.port}`);
+    if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, publicState());
+    if (req.method === 'GET' && url.pathname === '/api/export') return exportData(res, url.searchParams.get('format'));
+    if (req.method === 'GET' && /^\/api\/screenshots\/[\da-f-]+\.jpg$/.test(url.pathname)) return sendFile(res, path.join(screenshotDir, path.basename(url.pathname)));
+    if (req.method === 'POST' && url.pathname.startsWith('/api/')) {
+      const origin = req.headers.origin;
+      if (origin && !config.allowedOrigins.includes(origin)) return json(res, 403, { error: 'Fremder Ursprung nicht erlaubt.' });
+      const data = await body(req);
+      const state = getState();
+      if (url.pathname === '/api/import') {
+        const items = parseInput(data);
+        if (!items.length) throw new Error('Keine gültigen URLs gefunden.');
+        return json(res, 200, addSites(items));
+      }
+      if (url.pathname === '/api/exclusions') {
+        const rule = String(data.rule || '').trim().toLowerCase().replace(/^https?:\/\//, '');
+        if (!rule || rule.length > 300) throw new Error('Ungültige Negativlisten-Regel.');
+        if (!state.exclusions.some(x => x.rule === rule)) state.exclusions.push({ id: id(), rule });
+        save(); return json(res, 200, publicState());
+      }
+      if (url.pathname === '/api/exclusions/delete') {
+        state.exclusions = state.exclusions.filter(x => x.id !== data.id);
+        save(); return json(res, 200, publicState());
+      }
+      if (url.pathname === '/api/sites/delete') {
+        if (runs.progress()) throw new Error('Während eines Scans können keine Seiten gelöscht werden.');
+        state.sites.filter(x => x.id === data.id).forEach(removeScreenshot);
+        state.sites = state.sites.filter(x => x.id !== data.id);
+        save(); return json(res, 200, publicState());
+      }
+      if (url.pathname === '/api/discover') {
+        const provider = data.provider === 'brave' ? discovery.brave : discovery.wikidata;
+        const items = await provider({ ...data, limit: Math.min(50, Math.max(1, Number(data.limit) || 30)) });
+        return json(res, 200, { ...addSites(items), found: items.length });
+      }
+      if (url.pathname === '/api/scan') {
+        if (runs.progress()) throw new Error('Ein Scan läuft bereits.');
+        const selected = Array.isArray(data.ids) && data.ids.length ? state.sites.filter(s => data.ids.includes(s.id)) : state.sites.filter(s => eligible(s, data.filters));
+        if (!selected.length) throw new Error('Keine Webseiten für den Scan ausgewählt.');
+        if (selected.length > 100) throw new Error('Maximal 100 Webseiten pro Durchlauf.');
+        const targets = selected.filter(s => !isExcluded(s.url, state.exclusions));
+        if (!targets.length) throw new Error('Alle ausgewählten Webseiten stehen auf der Negativliste.');
+        runs.start(targets, data.interaction !== false);
+        return json(res, 202, { started: targets.length });
+      }
+      if (url.pathname === '/api/scan/stop') {
+        return json(res, 200, { stopping: runs.stop() });
+      }
+      return json(res, 404, { error: 'API-Endpunkt nicht gefunden.' });
+    }
+    if (req.method !== 'GET') return json(res, 405, { error: 'Methode nicht erlaubt.' });
+    const pathname = url.pathname === '/' ? '/index.html' : url.pathname;
+    const full = path.resolve(PUBLIC, '.' + pathname);
+    if (!full.startsWith(PUBLIC + path.sep)) return json(res, 403, { error: 'Zugriff verweigert.' });
+    return sendFile(res, full);
+  } catch (error) { return json(res, 400, { error: error.message || 'Unbekannter Fehler.' }); }
+});
+
+server.listen(config.port, config.bindHost, () => {
+  console.log(`ConsentAuge: ${config.publicOrigin || `http://127.0.0.1:${config.port}`}`);
+  if (config.cloud && runs.resume()) console.log('Unterbrochener Scan wird fortgesetzt.');
+});
+
+let closing = false;
+async function shutdown() {
+  if (closing) return;
+  closing = true;
+  server.close();
+  await runs.shutdown();
+  process.exit(0);
+}
+process.on('SIGTERM', () => void shutdown());
+process.on('SIGINT', () => void shutdown());

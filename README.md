@@ -1,0 +1,89 @@
+# ConsentAuge
+
+Webapp zur technischen Vorprüfung von Cookie-Bannern. Im lokalen Betrieb liegen Ergebnisse und Screenshots im Projektordner `data/`. Die App benötigt weder ein Konto noch eine Cloud für importierte URLs und Scans.
+
+## Über GitHub bearbeiten
+
+Der Quellcode kann in einem privaten GitHub-Repository liegen und dort von jedem Gerät über den Browser bearbeitet werden. Nach Änderungen auf GitHub die lokale Kopie mit `git pull` aktualisieren und den lokalen Server neu starten. Umgekehrt gelangen lokale Änderungen erst mit Commit und Push nach GitHub. Die Scan-Ergebnisse, Screenshots und Zugangsdaten in `data/` beziehungsweise `.env` sind von Git ausgeschlossen. GitHub speichert den Code; für eine von überall erreichbare laufende App ist zusätzlich der unten beschriebene Cloud-Betrieb nötig.
+
+## Starten
+
+Voraussetzung: Node.js 22 oder neuer sowie ein lokal installiertes Microsoft Edge oder Google Chrome. Das Browserprogramm ist für JavaScript-basierte CMPs erforderlich.
+
+1. Unter Windows `start.cmd` doppelklicken oder im Projektordner `node src/server.js` ausführen.
+2. `http://127.0.0.1:4387` im Browser öffnen.
+3. URLs einfügen oder eine Datei hochladen; anschließend „Scan starten“ wählen.
+
+Es gibt keine npm-Abhängigkeiten und keine Installation zusätzlicher Pakete. Unter Windows startet der Scanner Edge/Chrome in einer eigenen, minimierten Sitzung. So werden CMPs erfasst, die im Headless-Modus nicht erscheinen. Die Sitzung nutzt ein temporäres Browserprofil. Wer kein Browserfenster im Hintergrund möchte, kann vor dem Start in PowerShell `$env:CMP_BROWSER_HEADLESS='1'` setzen. Turbogrün wurde in diesem Modus erfolgreich geprüft; einzelne andere CMPs können dort abweichend reagieren. Auch im Headless-Modus läuft lokal eine Browser-Engine, weil JavaScript, Klicks und Netzwerkanfragen geprüft werden. Falls Edge/Chrome an einem anderen Ort liegt, vor dem Start `CMP_BROWSER_PATH` auf die ausführbare Datei setzen. Ein anderer Port ist über `PORT` möglich.
+
+## Schnelltest ohne Cloud
+
+1. Die laufende App unter `http://127.0.0.1:4387` öffnen oder mit `start.cmd` starten.
+2. „Webseiten“ wählen und die Datei `beispiel-urls.csv` aus diesem Projektordner hochladen.
+3. Nur die beiden Zeilen „Demo: vollständiger Banner“ und „Demo: fehlende Funktionen“ anhaken und „Scan starten“ wählen. Die Häkchen sind wichtig, wenn bereits andere Webseiten in der Liste stehen.
+4. Nach dem Scan auf „Webseiten“ und bei einer Demo auf `›` klicken. Die erste lokale Seite zeigt funktionierende CMP-Bestandteile; die zweite ist absichtlich unvollständig und soll rote Kriterien zeigen.
+
+Beide Demo-Seiten liegen auf `127.0.0.1` und laden keine externen Dienste. Für diesen Test sind weder ein Cloud-Konto noch ein API-Schlüssel oder eine Internetverbindung erforderlich. Die Demo ist ein Funktionstest des Tools, keine rechtliche Muster-CMP.
+
+Die allgemeine Websuche verwendet optional die [Brave Search API](https://api-dashboard.search.brave.com/documentation/quickstart). Der Schlüssel bleibt im Serverprozess und wird nicht an den Browser gesendet. Vor dem Start in PowerShell setzen:
+
+```powershell
+$env:BRAVE_SEARCH_API_KEY = 'DEIN_SCHLUESSEL'
+node src/server.js
+```
+
+Ohne Schlüssel bleiben URL-Import und die freie [Wikidata-Firmensuche](https://www.wikidata.org/wiki/Help:Data_access) nutzbar. Die offizielle Brave-Such-API [verlangt einen API-Schlüssel](https://api-dashboard.search.brave.com/documentation/guides/authentication); [aktuelle Preise](https://api-dashboard.search.brave.com/documentation/pricing) bitte vor Nutzung prüfen. Eine DACH-Suche ruft die Länder DE, AT und CH einzeln ab und verbraucht mindestens drei API-Anfragen. Die optionale Brave-Anbindung ist nur für eine breitere allgemeine Websuche gedacht. Ohne externen Suchindex kann das Tool aus selbst eingegebenen URLs und Wikidata suchen, aber nicht das gesamte Web vollständig und aktuell durchsuchen. Für Websuche werden Suchbegriffe an Brave gesendet. Der Scan sendet Seitenaufrufe an die jeweiligen Zielseiten.
+
+## Import und Auswahl
+
+- Direkte Eingabe von Domains und URLs.
+- Dateien: CSV, TSV, XLSX, DOCX, JSON und TXT bis 12 MB. Google Sheets und Google Docs als XLSX/CSV beziehungsweise DOCX exportieren.
+- Tabellen können Spalten für URL, Unternehmen, Branche, Unternehmensgröße und Umsatz enthalten. Fehlen Angaben, zeigt die App „Unbekannt“.
+- Negativliste für Domains (`beispiel.de`), Subdomains (`*.beispiel.de`) und URL-Pfade (`beispiel.de/karriere`). Sie wirkt bei Import, Suche und Scan.
+- Optional Wikidata oder Brave Websuche zur automatischen Auswahl. Bitte einen Firmennamen, Suchbegriff oder eine Branche eingeben. Die Wikidata-Suche prüft deutsche und englische Entitätstreffer, findet Firmen über Namen und Branchen, lädt Firmendaten gezielt nach und bevorzugt die Landeswebsite des Unternehmens. Mehrere Firmen mit derselben Website erscheinen nur einmal. Bei mehreren datierten Umsatzangaben wird der neueste Wert gewählt. Der Umsatzfilter vergleicht ausschließlich Werte, die Wikidata ausdrücklich in EUR ausweist. CHF und Beträge ohne klare Währung werden angezeigt und als nicht vergleichbar markiert, sofern „unbekannte Angaben anzeigen“ aktiv ist. Größen- und Umsatzfilter sind nur so zuverlässig wie die Quelldaten. Die Websuche liefert diese Angaben meist nicht.
+- Maximal 100 Webseiten pro manuellem Scan. Die Ziele werden nacheinander geprüft, um den Rechner und die Zielseiten zu schonen.
+
+## Neun Prüfkriterien
+
+1. Bekannte Tracking-Anfragen und geladene Tracking-/Marketing-Skripte vor Einwilligung: unter anderem GA4, Meta Pixel, Google Ads, Clarity, Microsoft UET, Klaviyo und ABlyft. Das Ergebnis unterscheidet ausdrücklich zwischen gesendeten Events und bloßen Skriptabrufen. Ein bloß geladener Tag Manager zählt nicht automatisch als Event.
+2. Sichtbares Consent-Banner.
+3. „Akzeptieren“ und „Ablehnen“ auf erster Ebene, mit Klick und Prüfung nach Neuladen.
+4. Vergleich von Fläche, Schriftgröße, Deckkraft und Hintergrund der beiden Buttons; Grenzfälle bleiben „unklar“.
+5. Vorhandensein einer Anbieter-/Service-Liste und einer Cookie- oder Cookie-Zweckliste in den geöffneten CMP-Details, auch im zweiten Layer. Die Vollständigkeit und Richtigkeit der Listen wird nicht bewertet. Wenn die Listen technisch nicht eindeutig auslesbar sind, bleibt das Ergebnis „unklar“.
+6. Impressum und Datenschutz als frei anklickbare Links direkt im Consent-Banner.
+7. Beide Rechtstexte laden und werden nicht großflächig vom Banner verdeckt.
+8. Mindestens ein optionaler Kategorie- oder Service-Schalter in den CMP-Einstellungen.
+9. Nach Zustimmung öffnet ein Cookie-Einstellungslink oder Button die Consent-Auswahl erneut.
+
+Grün bedeutet „technisch erfüllt“, Rot „auffällig/nicht erfüllt“ und Grau „unklar oder nicht geprüft“. Das ist eine **technische Vorprüfung**, keine rechtliche Bewertung. Externe Hosts ohne zugeordnetes Tracking-Muster führen beim ersten Kriterium zu „unklar“ statt zu einem grünen Ergebnis; ihre Art und ihr Zweck müssen geprüft werden. Offene Shadow Roots werden geprüft; geschlossene Shadow Roots, CMP-Frames und bisher unbekannte Tracker können eine Bewertung verhindern. Lädt ein erkennbares CMP im Test-Browser nicht, bleiben abhängige Kriterien grau. Blockiert ein Bot-Schutz die Zielseite, wird der Scan als Fehler mit Screenshot angezeigt; die Kriterien bleiben ungeprüft. Die Detailansicht zeigt Belege und einen Screenshot. Nicht sicher beurteilbare Fälle sind bewusst grau statt grün.
+
+## Export und Tests
+
+Die Webseitenansicht exportiert CSV oder JSON. CSV enthält für jedes der neun Kriterien den Status. Die lokalen Importtests laufen mit:
+
+```powershell
+node --test
+```
+
+Ein zusätzlicher Test mit einem echten Browser kann gestartet werden mit:
+
+```powershell
+$env:RUN_BROWSER_SMOKE = '1'
+node --test test/smoke.test.js
+```
+
+Falls der Browser in einer abgeschotteten Umgebung nicht gestartet werden darf, bleibt dieser Test standardmäßig übersprungen. Beim Start eines Scans zeigt die App dann einen konkreten Fehler pro Zielseite.
+Unter Windows lässt sich mit `CMP_BROWSER_HEADLESS=1` der Headless-Modus ohne Browserfenster nutzen; manche CMPs erscheinen dann nicht.
+
+## Cloud-Betrieb vorbereiten
+
+Das Projekt enthält ein `Dockerfile` und `compose.yaml` für **eine** dauerhaft laufende Instanz auf einem Linux-Server. Ein Scan läuft serverseitig weiter, wenn der Web-Tab geschlossen wird. Bei einem Neustart setzt die Cloud-Instanz einen begonnenen Scan bei den noch offenen Webseiten fort. Die Ergebnisse und Screenshots liegen im persistenten Docker-Volume `consentauge-data`. Scans starten weiterhin manuell; es gibt keinen automatischen Zeitplan.
+
+1. Eine Domain auf den Server zeigen lassen und HTTPS mit einem Reverse Proxy einrichten. Der Proxy leitet an `127.0.0.1:4387` weiter. Der Container-Port ist in `compose.yaml` nur an die lokale Schnittstelle des Servers gebunden.
+2. `.env.example` nach `.env` kopieren. `PUBLIC_ORIGIN` auf die tatsächliche HTTPS-Origin setzen, zum Beispiel `https://scanner.example.com`, und ein eigenes Passwort mit mindestens 16 Zeichen als `APP_PASSWORD` eintragen. `BRAVE_SEARCH_API_KEY` bleibt optional.
+3. `docker compose up -d --build` ausführen. Danach `docker compose ps` und `docker compose logs consentauge` prüfen.
+4. Die HTTPS-Adresse öffnen und sich mit Benutzername `admin` und dem eingerichteten Passwort anmelden.
+
+Die Cloud-Instanz startet nicht, wenn Passwort oder HTTPS-Origin fehlen. Ohne `APP_CLOUD_MODE=1` bindet die lokale App weiterhin nur an Loopback. Im Cloud-Modus werden Zugriffe auf private oder lokale Zieladressen bei Scans gesperrt. Für einen öffentlich erreichbaren Betrieb sollte zusätzlich die ausgehende Verbindung des Servers zu privaten Netzen und Cloud-Metadatenadressen per Firewall gesperrt werden. Der Container startet Chromium als unprivilegierter Benutzer; weil dessen eigene Sandbox im Container deaktiviert ist, gehört diese Netztrennung zur Einrichtung.
+
+Die JSON-Datei ist für eine einzelne Instanz ausgelegt. Deshalb keine zweite Replica oder einen zweiten Serverprozess auf dasselbe Datenverzeichnis starten. Vor Updates das Volume sichern. Lokale Ergebnisse aus `data/` werden nicht automatisch in die Cloud übertragen; dafür die Dateien `state.json` und `screenshots/` in das Cloud-Volume kopieren, während der Container gestoppt ist. Das Container-Setup konnte hier mangels installierter Docker-Umgebung nicht gebaut oder gestartet werden; die Cloud-Konfiguration und der HTTP-Passwortschutz sind lokal automatisiert geprüft.
