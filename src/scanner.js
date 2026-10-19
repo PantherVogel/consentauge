@@ -11,7 +11,8 @@ const { assertPublicUrl } = require('./network-policy');
 const cloudMode = loadConfig().cloud;
 
 const PROVIDERS = [
-  { name: 'Google Analytics', domains: ['google-analytics.com', 'googletagmanager.com'], labels: /google analytics|ga4|google tag manager/i },
+  { name: 'Google Analytics', domains: ['google-analytics.com'], labels: /google analytics|ga4/i },
+  { name: 'Google Tag Manager', domains: ['googletagmanager.com'], labels: /google tag manager/i },
   { name: 'Google Ads', domains: ['doubleclick.net', 'googleadservices.com', 'googlesyndication.com'], labels: /google ads|doubleclick|google advertising/i },
   { name: 'Meta/Facebook', domains: ['facebook.net', 'facebook.com'], labels: /facebook|meta pixel|meta platforms/i },
   { name: 'Hotjar', domains: ['hotjar.com'], labels: /hotjar/i },
@@ -189,7 +190,8 @@ const INSPECT_SCRIPT = `(() => {
     if (['HEADER', 'NAV', 'MAIN', 'FOOTER'].includes(el.tagName) && !identified) return false;
     const actions = all(el).filter(x => /^(BUTTON|A|INPUT)$/.test(x.tagName) || x.getAttribute('role') === 'button').filter(visible);
     const actionText = actions.map(x => (x.innerText || x.value || x.getAttribute('aria-label') || '').trim()).join(' ');
-    return identified || (['fixed', 'sticky'].includes(style.position) && consentAction.test(actionText));
+    // Embedded-media placeholders often mention cookies but offer no site-wide consent choice.
+    return (identified || ['fixed', 'sticky'].includes(style.position)) && consentAction.test(actionText);
   });
   const ranked = candidates.map(el => {
     const r = el.getBoundingClientRect(), style = getComputedStyle(el);
@@ -217,6 +219,15 @@ const INSPECT_SCRIPT = `(() => {
   const reject = find(/alle ablehnen|alles ablehnen|ablehnen|reject all|reject|deny all|decline|nur notwendige|nur erforderliche|nur essenzielle|only necessary|only essential|continue without|ohne zustimmung|refuse all|tout refuser/i);
   const settingsPattern = /einstellungen|settings|preferences|präferenzen|anpassen|customi[sz]e|optionen|manage|verwalten|auswahl|konfigurieren/i;
   const settings = find(settingsPattern);
+  const viewportArea = innerWidth * innerHeight;
+  const blockingOverlayCoverage = Math.max(0, ...all(document).filter(el => {
+    if (el === best.el || el.contains(best.el) || !visible(el)) return false;
+    const style = getComputedStyle(el), rect = el.getBoundingClientRect();
+    return style.position === 'fixed' && style.pointerEvents !== 'none' && rect.width * rect.height > viewportArea * .6;
+  }).map(el => {
+    const rect = el.getBoundingClientRect();
+    return Math.min(1, rect.width * rect.height / viewportArea);
+  }));
   const bannerLegalLinks = all(best.el).filter(x => x.tagName === 'A' && /^https?:/i.test(x.href || '') && visible(x)).map(el => {
     const text = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim();
     const kind = /impressum|imprint|legal notice|anbieterkennzeichnung/i.test(text + ' ' + el.href) ? 'imprint' : /datenschutz|privacy policy|privacy notice|privacy statement/i.test(text + ' ' + el.href) ? 'privacy' : null;
@@ -236,6 +247,7 @@ const INSPECT_SCRIPT = `(() => {
     bannerText: best.text.slice(0, 650), accept: plain(accept), reject: plain(reject), settings: plain(settings), settingsCandidates,
     legalLinks, bannerLegalLinks,
     bannerCoverage: Math.min(1, best.el.getBoundingClientRect().width * best.el.getBoundingClientRect().height / (innerWidth * innerHeight)),
+    blockingOverlayCoverage,
     scrollLocked: ['hidden', 'clip'].includes(getComputedStyle(document.body).overflow) || ['hidden', 'clip'].includes(getComputedStyle(document.documentElement).overflow),
     buttons: buttonData.slice(0, 12).map(plain), element: { tag: best.el.tagName, id: best.el.id, className: String(best.el.className).slice(0, 160) } };
 })()`;
@@ -277,6 +289,20 @@ const DISCLOSURE_SCRIPT = `(() => {
     return items;
   }
   const nodes = all(document);
+  const cookiebot = nodes.find(el => el.id === 'CybotCookiebotDialog' && visible(el));
+  if (cookiebot) {
+    const categories = all(cookiebot).filter(el => el.matches('.CybotCookiebotDialogDetailBodyContentCookieContainerButton') && visible(el));
+    const providers = all(cookiebot).filter(el => el.matches('.CybotCookiebotDialogDetailBodyContentCookieProvider') && visible(el));
+    const cookieNames = all(cookiebot).filter(el => el.matches('.CybotCookiebotDialogDetailBodyContentCookieInfoTitle') && visible(el));
+    const target = categories.find(el => el.getAttribute('aria-expanded') !== 'true' && /[1-9]/.test(el.innerText || ''));
+    target?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const rect = target?.getBoundingClientRect();
+    return { serviceCount: new Set(providers.map(el => (el.innerText || '').replace(/\\d+\\s*$/, '').trim()).filter(Boolean)).size,
+      cookieCount: cookieNames.length || categories.length,
+      serviceKind: 'Services', cookieKind: cookieNames.length ? 'Cookie-Namen' : 'Cookie-Kategorien',
+      panelFound: categories.length > 0,
+      target: rect ? { text: (target.innerText || '').trim().slice(0, 80), rect: { x:rect.x, y:rect.y, width:rect.width, height:rect.height } } : null };
+  }
   const cookieYes = nodes.find(el => el.matches('.cky-modal-open') && visible(el));
   if (cookieYes) {
     const categories = all(cookieYes).filter(el => el.matches('.cky-accordion-btn') && visible(el));
@@ -442,6 +468,14 @@ function thirdPartyHosts(requests, pageUrl) {
   return [...found];
 }
 
+function externalService(host) {
+  if (hostMatches(host, 'cookiebot.com')) return { name: 'Cookiebot (Usercentrics)', type: 'Consent-Verwaltung', uncertain: false };
+  if (hostMatches(host, 'googletagmanager.com')) return { name: 'Google Tag Manager', type: 'Tag-Manager geladen', uncertain: true };
+  const known = PROVIDERS.find(provider => provider.domains.some(domain => hostMatches(host, domain)));
+  if (known) return { name: known.name, type: 'externe Verbindung', uncertain: true };
+  return { name: `Unbekannter Dienst (${host})`, type: 'externe Verbindung', uncertain: true };
+}
+
 function backgroundTone(value) {
   const values = String(value || '').match(/[\d.]+/g)?.map(Number) || [];
   if (values.length < 3) return null;
@@ -601,11 +635,17 @@ function evaluateChecks({ snapshot, initialRequests, settings, settingsOpenedVia
   const observedServices = new Map();
   for (const item of tracking) observedServices.set(item.provider, 'Tracking-Anfrage');
   for (const item of scriptLoads) if (!observedServices.has(item.provider)) observedServices.set(item.provider, 'Skript geladen');
-  const trackingEvidence = observedServices.size ? `Vor Zustimmung erkannte Dienste:\n${[...observedServices].map(([name, type]) => `• ${name} — ${type}`).join('\n')}${scriptLoads.length ? '\nEin Skriptabruf belegt für sich allein keinen gesendeten Tracking-Event.' : ''}` : '';
   const otherHosts = externalHosts.filter(host => !tracking.some(item => new URL(item.endpoint).hostname === host) && !scriptLoads.some(item => new URL(item.endpoint).hostname === host));
-  const externalEvidence = otherHosts.length ? `${otherHosts.length} weitere externe Verbindung${otherHosts.length === 1 ? '' : 'en'} ohne eindeutige Dienstzuordnung; Art und Zweck müssen geprüft werden.` : '';
-  checks.push(check('trackers', 'Drittanbieter vor Zustimmung', cmpUnobserved ? 'unknown' : tracking.length || scriptLoads.length ? 'fail' : otherHosts.length ? 'unknown' : 'pass',
-    cmpUnobserved ? `CMP im Test-Browser nicht sichtbar; ${trackingEvidence || externalEvidence || 'keine bekannten Tracking-Anfragen oder -Skripte erfasst'}. Verhalten mit sichtbarem Banner manuell prüfen.` : [trackingEvidence, externalEvidence].filter(Boolean).join('\n') || 'Keine externen Hosts oder bekannten Tracking-Anfragen im Beobachtungsfenster erkannt.'));
+  for (const host of otherHosts) {
+    const service = externalService(host);
+    if (!observedServices.has(service.name)) observedServices.set(service.name, service.type);
+  }
+  const trackingEvidence = observedServices.size ? `Vor Zustimmung erkannte Dienste:\n${[...observedServices].map(([name, type]) => `• ${name} — ${type}`).join('\n')}${scriptLoads.length ? '\nEin Skriptabruf belegt für sich allein keinen gesendeten Tracking-Event.' : ''}` : '';
+  const uncertainHosts = otherHosts.filter(host => externalService(host).uncertain);
+  const unknownHosts = otherHosts.filter(host => externalService(host).name.startsWith('Unbekannter Dienst'));
+  const externalEvidence = unknownHosts.length ? `${unknownHosts.length} weitere externe Verbindung${unknownHosts.length === 1 ? '' : 'en'} ohne eindeutige Dienstzuordnung; Art und Zweck müssen geprüft werden.` : '';
+  checks.push(check('trackers', 'Drittanbieter vor Zustimmung', cmpUnobserved ? 'unknown' : tracking.length || scriptLoads.length ? 'fail' : uncertainHosts.length ? 'unknown' : 'pass',
+    cmpUnobserved ? `CMP im Test-Browser nicht sichtbar; ${trackingEvidence || 'keine externen Dienste erfasst'}. Verhalten mit sichtbarem Banner manuell prüfen.` : [trackingEvidence, externalEvidence].filter(Boolean).join('\n') || 'Keine externen Hosts oder bekannten Tracking-Anfragen im Beobachtungsfenster erkannt.'));
   checks.push(check('banner', 'Consent-Banner vorhanden', snapshot.banner ? 'pass' : cmpUnobserved ? 'unknown' : 'fail', snapshot.banner ? `Sichtbares Banner${snapshot.triggeredByScroll ? ' nach Scrollen' : ''}: ${snapshot.element.tag.toLowerCase()}${snapshot.element.id ? `#${snapshot.element.id}` : ''}.` : cmpUnobserved ? 'CMP-Code erkannt, aber kein sichtbares Banner im Test-Browser; manuell prüfen.' : 'Kein sichtbares Consent-Banner erkannt.'));
   let buttonsStatus = 'unknown', buttonsEvidence = 'Interaktive Prüfung deaktiviert.';
   if (!snapshot.banner || !snapshot.accept || !snapshot.reject) {
@@ -719,16 +759,18 @@ async function scanSite(url, { interaction = true, signal } = {}) {
     const legalViews = {};
     stage = 'Rechtstexte prüfen';
     for (const kind of ['imprint', 'privacy']) {
-      const link = snapshot.legalLinks?.find(x => x.kind === kind && x.clickable);
-      if (!link) { legalViews[kind] = { status: 'unknown', evidence: 'Kein frei anklickbarer Link gefunden.' }; continue; }
+      const link = snapshot.legalLinks?.filter(x => x.kind === kind && x.href && !/^https?:\/\/[^/]+\/?#$/i.test(x.href))
+        .sort((a, b) => Number(b.clickable) - Number(a.clickable))[0];
+      if (!link) { legalViews[kind] = { status: 'unknown', evidence: 'Kein Ziel für den Rechtstext gefunden.' }; continue; }
       try {
         documentStatus = 0;
         await navigate(cdp, link.href, signal, 1500);
         const legalPage = await inspect(cdp);
         const legalChallenge = challengeReason(legalPage, documentStatus);
-        const blocked = legalPage.banner && (legalPage.bannerCoverage > .42 || legalPage.scrollLocked && legalPage.bannerCoverage > .25);
+        const blocked = legalPage.banner && (legalPage.bannerCoverage > .42 ||
+          legalPage.scrollLocked && legalPage.bannerCoverage > .25 || legalPage.blockingOverlayCoverage > .6);
         const invalid = documentStatus >= 400;
-        legalViews[kind] = legalChallenge ? { status: 'unknown', evidence: legalChallenge } : { status: blocked || invalid ? 'fail' : 'pass', evidence: invalid ? `Seite antwortet mit HTTP ${documentStatus}.` : blocked ? 'Banner verdeckt einen großen Teil der Seite.' : 'Seite geladen und nicht großflächig verdeckt.' };
+        legalViews[kind] = legalChallenge ? { status: 'unknown', evidence: legalChallenge } : { status: blocked || invalid ? 'fail' : 'pass', evidence: invalid ? `Seite antwortet mit HTTP ${documentStatus}.` : blocked ? 'Consent-Dialog oder Overlay blockiert den Rechtstext.' : 'Seite geladen und ohne blockierendes Overlay lesbar.' };
       } catch (error) { legalViews[kind] = { status: 'unknown', evidence: `Seite konnte nicht geprüft werden: ${error.message}.` }; }
     }
     let accept = null, reject = null, withdrawal = null, cookies = [];

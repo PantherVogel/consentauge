@@ -123,3 +123,19 @@ test('Drittanbieter-Ausgabe listet alle erkannten Dienste ohne Quelladressen', (
   }
   assert.doesNotMatch(tracker.evidence, /https?:\/\/|\.com\//);
 });
+
+test('CMP und Tag-Manager werden vor Zustimmung namentlich ausgewiesen', () => {
+  const tracker = evaluateChecks({
+    snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.bfi.wien/' },
+    initialRequests: [
+      'https://consent.cookiebot.com/uc.js',
+      'https://consentcdn.cookiebot.com/sdk/bc.js',
+      'https://www.googletagmanager.com/gtm.js?id=GTM-TEST'
+    ], legalViews: {}, interaction: false
+  }).find(check => check.id === 'trackers');
+  assert.equal(tracker.status, 'unknown');
+  assert.match(tracker.evidence, /Cookiebot \(Usercentrics\) — Consent-Verwaltung/);
+  assert.match(tracker.evidence, /Google Tag Manager — Tag-Manager geladen/);
+  assert.equal((tracker.evidence.match(/Cookiebot \(Usercentrics\)/g) || []).length, 1);
+  assert.doesNotMatch(tracker.evidence, /https?:\/\//);
+});

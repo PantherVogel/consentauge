@@ -209,3 +209,48 @@ test('prüft auch allgemein beschriftete Banner-Buttons und erkennt Kategorieaus
     assert.equal(result.checks.find(check => check.id === 'disclosure').status, 'unknown');
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
+
+test('Cookiebot-Details, Rechtstext-Overlay und Sticky-Widerruf werden gemeinsam geprüft', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
+  const page = `<!doctype html><html lang="de"><head><title>Cookiebot Beispiel</title><style>
+    body{min-height:1800px;font-family:Arial}.cookie-alert{margin-top:900px;padding:20px}.cookie-alert button{padding:12px}
+    #CybotCookiebotDialogBodyUnderlay{display:none;position:fixed;inset:0;background:#0009;z-index:20}
+    #CybotCookiebotDialog{display:none;position:fixed;left:30%;top:25%;width:40%;height:45%;overflow:auto;background:#fff;padding:20px;z-index:21}
+    #CybotCookiebotDialog button{padding:12px;margin:4px}.cy-details,.cy-providers{display:none}.cy-details.open,.cy-providers.open{display:block}
+    #CookiebotWidget{display:none;position:fixed;left:10px;bottom:10px;z-index:30;background:white}
+    #CookiebotWidget button{padding:12px}.widget-panel{display:none}.widget-panel.open{display:block}
+  </style></head><body><main><h1>Rechtstext oder Startseite</h1><p>Lesbarer Inhalt</p></main>
+    <footer><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a></footer>
+    <div class="cookie-alert disabled"><p>Wir möchten Sie auf Cookies bei eingebetteten Videos hinweisen.</p><button>Youtube Videos erlauben</button></div>
+    <div id="CybotCookiebotDialogBodyUnderlay"></div>
+    <div id="CybotCookiebotDialog" role="dialog"><h2>Cookie-Einwilligung</h2><p>Wir verwenden Cookies.</p>
+      <button id="accept">Alle zulassen</button><button id="reject">Ablehnen</button><button id="details">Details</button>
+      <div class="cy-details"><h3>Details zu Cookies</h3><label>Statistik <input type="checkbox"></label><label>Marketing <input type="checkbox"></label>
+        <button class="CybotCookiebotDialogDetailBodyContentCookieContainerButton" aria-expanded="false">Statistik 2</button>
+        <div class="cy-providers"><a class="CybotCookiebotDialogDetailBodyContentCookieProvider" role="button">Google 2</a></div>
+        <button class="CybotCookiebotDialogDetailBodyContentCookieContainerButton" aria-expanded="false">Marketing 1</button>
+      </div>
+    </div>
+    <div id="CookiebotWidget"><button id="reopen" aria-label="Widget für Cookie-Einstellungen öffnen">⚙</button>
+      <div class="widget-panel" role="dialog"><h3>Cookie-Einstellungen</h3><button>Einstellungen</button><button>Einwilligung widerrufen</button></div>
+    </div><script>
+      const dialog=document.querySelector('#CybotCookiebotDialog'),underlay=document.querySelector('#CybotCookiebotDialogBodyUnderlay'),widget=document.querySelector('#CookiebotWidget');
+      function update(){const decided=!!localStorage.getItem('consentChoice');dialog.style.display=decided?'none':'block';underlay.style.display=decided?'none':'block';widget.style.display=decided?'block':'none'}
+      document.querySelector('#accept').onclick=()=>{localStorage.setItem('consentChoice','accepted');update()};
+      document.querySelector('#reject').onclick=()=>{localStorage.setItem('consentChoice','rejected');update()};
+      document.querySelector('#details').onclick=()=>document.querySelector('.cy-details').classList.add('open');
+      document.querySelector('.CybotCookiebotDialogDetailBodyContentCookieContainerButton').onclick=e=>{e.target.setAttribute('aria-expanded','true');document.querySelector('.cy-providers').classList.add('open')};
+      document.querySelector('#reopen').onclick=()=>document.querySelector('.widget-panel').classList.add('open');update();
+    </script></body></html>`;
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(page); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
+    const checks = Object.fromEntries(result.checks.map(check => [check.id, check]));
+    assert.equal(checks.buttons.status, 'pass');
+    assert.equal(checks.disclosure.status, 'pass');
+    assert.match(checks.disclosure.evidence, /Cookie-Kategorien.*Services/);
+    assert.equal(checks.legalViews.status, 'fail');
+    assert.match(checks.legalViews.evidence, /Overlay blockiert/);
+    assert.equal(checks.withdrawal.status, 'pass');
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
