@@ -4,20 +4,20 @@ const PAGE = { width: 595.28, height: 841.89, left: 42, right: 42, bottom: 764 }
 const WIDTH = PAGE.width - PAGE.left - PAGE.right;
 const COLORS = {
   ink: '#17282D', muted: '#586970', line: '#DCE4E4', paper: '#F7F9F8',
-  dark: '#14262C', accent: '#C7E879', white: '#FFFFFF',
+  dark: '#14262C', accent: '#C7E879', white: '#FFFFFF', evidence: '#F2F6F5',
   pass: '#17805B', passBg: '#E6F4EC', fail: '#C24540', failBg: '#FBEDEB',
   unknown: '#596970', unknownBg: '#E9EEF0'
 };
 const CRITERIA = [
-  ['trackers', 'Drittanbieter vor Zustimmung'],
-  ['banner', 'Consent-Banner vorhanden'],
-  ['buttons', 'Akzeptieren und Ablehnen funktionieren'],
-  ['parity', 'Buttons gleichwertig gestaltet'],
-  ['disclosure', 'Listen für Services und Cookies vorhanden'],
-  ['legalLinks', 'Impressum und Datenschutz im Banner anklickbar'],
-  ['legalViews', 'Rechtstexte ohne Blockade lesbar'],
-  ['granularity', 'Granulare Auswahl möglich'],
-  ['withdrawal', 'Einwilligung einfach widerrufbar']
+  ['trackers', 'Drittanbieter vor Zustimmung', 'Werden bekannte Analyse- oder Werbedienste schon vor einer Einwilligung geladen oder kontaktiert?'],
+  ['banner', 'Consent-Banner vorhanden', 'Erscheint beim Aufruf der Webseite ein sichtbarer Dialog zur Einwilligung?'],
+  ['buttons', 'Akzeptieren und Ablehnen funktionieren', 'Sind beide Optionen direkt im Banner erreichbar und bleibt die Auswahl nach dem Klick bestehen?'],
+  ['parity', 'Buttons gleichwertig gestaltet', 'Sind Größe, Schrift und optische Hervorhebung von Akzeptieren und Ablehnen vergleichbar?'],
+  ['disclosure', 'Listen für Services und Cookies vorhanden', 'Zeigt die CMP Listen für Dienste sowie Cookies oder Cookie-Zwecke? Ihre Vollständigkeit wird nicht bewertet.'],
+  ['legalLinks', 'Impressum und Datenschutz im Banner anklickbar', 'Sind die Links zu Impressum und Datenschutz direkt im Banner sichtbar und anklickbar?'],
+  ['legalViews', 'Rechtstexte ohne Blockade lesbar', 'Lassen sich Impressum und Datenschutz öffnen und trotz des Banners lesen?'],
+  ['granularity', 'Granulare Auswahl möglich', 'Können optionale Kategorien oder einzelne Dienste getrennt gewählt werden, auch in den erweiterten Einstellungen?'],
+  ['withdrawal', 'Einwilligung einfach widerrufbar', 'Lassen sich die Consent-Einstellungen später über einen dauerhaften Button oder Link wieder öffnen?']
 ];
 
 function formatDate(value) {
@@ -48,6 +48,7 @@ function drawBase(doc, first, site) {
   const headerHeight = first ? 112 : 66;
   doc.rect(0, 0, PAGE.width, PAGE.height).fill(COLORS.paper);
   doc.rect(0, 0, PAGE.width, headerHeight).fill(COLORS.dark);
+  doc.rect(PAGE.left, headerHeight - 3, 86, 3).fill(COLORS.accent);
   drawLogo(doc, PAGE.left, 19);
   doc.font('Helvetica-Bold').fontSize(15).fillColor(COLORS.white)
     .text('ConsentAuge', 84, 22, { lineBreak: false });
@@ -92,7 +93,7 @@ function drawSummary(doc, site, checks) {
 }
 
 function drawContinuation(doc) {
-  doc.font('Helvetica-Bold').fontSize(11).fillColor(COLORS.ink).text('Prüfkriterien · Fortsetzung', PAGE.left, 86);
+  doc.font('Helvetica-Bold').fontSize(11).fillColor(COLORS.ink).text('Weitere Prüfkriterien', PAGE.left, 86);
   doc.moveTo(PAGE.left, 105).lineTo(PAGE.left + WIDTH, 105).lineWidth(0.7).strokeColor(COLORS.line).stroke();
   return 113;
 }
@@ -100,25 +101,42 @@ function drawContinuation(doc) {
 function drawCheck(doc, check, index, y) {
   const status = ['pass', 'fail'].includes(check.status) ? check.status : 'unknown';
   const label = printable(check.label || CRITERIA[index][1], 150);
+  const explanation = CRITERIA[index][2];
   const evidence = printable(check.evidence || 'Keine Beobachtung dokumentiert.') || 'Keine Beobachtung dokumentiert.';
-  const detailX = 78, detailWidth = 467;
-  doc.font('Helvetica').fontSize(8.5);
-  const evidenceHeight = doc.heightOfString(evidence, { width: detailWidth, lineGap: 1.2 });
-  const height = Math.max(42, Math.ceil(31 + evidenceHeight));
+  const detailX = 96, detailWidth = 434;
+  doc.font('Helvetica-Bold').fontSize(9.5);
+  const titleHeight = doc.heightOfString(label, { width: 354, lineGap: 1 });
+  doc.font('Helvetica').fontSize(8.7);
+  const explanationHeight = doc.heightOfString(explanation, { width: detailWidth, lineGap: 1.4 });
+  doc.font('Helvetica').fontSize(8.3);
+  const evidenceHeight = doc.heightOfString(evidence, { width: detailWidth - 20, lineGap: 1.6 });
+  const explanationY = y + 12 + titleHeight + 6;
+  const observationY = explanationY + explanationHeight + 10;
+  const evidenceY = observationY + 22;
+  const height = Math.ceil(evidenceY - y + evidenceHeight + 19);
   if (y + height > PAGE.bottom) return { fits: false, height };
 
-  if (index % 2 === 0) doc.roundedRect(PAGE.left, y, WIDTH, height - 4, 3).fill(COLORS.white);
-  doc.font('Helvetica-Bold').fontSize(10).fillColor(COLORS.muted)
-    .text(String(index + 1).padStart(2, '0'), PAGE.left + 10, y + 7, { width: 24 });
-  doc.font('Helvetica-Bold').fontSize(9.2).fillColor(COLORS.ink)
-    .text(label, detailX, y + 7, { width: 367, height: 14, ellipsis: true });
+  doc.roundedRect(PAGE.left, y, WIDTH, height - 7, 5).fill(COLORS.white);
+  doc.roundedRect(PAGE.left, y, WIDTH, height - 7, 5).lineWidth(0.6).strokeColor(COLORS.line).stroke();
+  doc.rect(PAGE.left, y + 6, 3, height - 19).fill(COLORS[status]);
+  doc.roundedRect(PAGE.left + 13, y + 11, 28, 25, 4).fill(COLORS.paper);
+  doc.font('Helvetica-Bold').fontSize(9).fillColor(COLORS.muted)
+    .text(String(index + 1).padStart(2, '0'), PAGE.left + 13, y + 19, { width: 28, align: 'center', lineBreak: false });
+  doc.font('Helvetica-Bold').fontSize(9.5).fillColor(COLORS.ink)
+    .text(label, detailX, y + 12, { width: 354, lineGap: 1 });
   const color = COLORS[status], bg = COLORS[`${status}Bg`];
   const tag = { pass: 'ERFÜLLT', fail: 'AUFFÄLLIG', unknown: 'UNKLAR' }[status];
-  doc.roundedRect(470, y + 5, 74, 17, 3).fill(bg);
+  doc.roundedRect(466, y + 10, 74, 18, 3).fill(bg);
   doc.font('Helvetica-Bold').fontSize(7.1).fillColor(color)
-    .text(tag, 470, y + 10, { width: 74, align: 'center', lineBreak: false });
-  doc.font('Helvetica').fontSize(8.5).fillColor(COLORS.muted)
-    .text(evidence, detailX, y + 24, { width: detailWidth, lineGap: 1.2 });
+    .text(tag, 466, y + 15, { width: 74, align: 'center', lineBreak: false });
+  doc.font('Helvetica').fontSize(8.7).fillColor(COLORS.ink)
+    .text(explanation, detailX, explanationY, { width: detailWidth, lineGap: 1.4 });
+  const observationHeight = evidenceHeight + 28;
+  doc.roundedRect(detailX - 2, observationY, detailWidth + 4, observationHeight, 4).fill(COLORS.evidence);
+  doc.font('Helvetica-Bold').fontSize(7).fillColor(COLORS.muted)
+    .text('BEOBACHTUNG IM SCAN', detailX + 9, observationY + 7, { width: detailWidth - 20, lineBreak: false });
+  doc.font('Helvetica').fontSize(8.3).fillColor(COLORS.muted)
+    .text(evidence, detailX + 9, evidenceY, { width: detailWidth - 20, lineGap: 1.6 });
   return { fits: true, height };
 }
 

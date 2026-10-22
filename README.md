@@ -63,7 +63,7 @@ Grün bedeutet „technisch erfüllt“, Rot „auffällig/nicht erfüllt“ und
 
 ## Export und Tests
 
-Die Webseitenansicht exportiert CSV oder JSON. CSV enthält für jedes der neun Kriterien den Status. In den Details einer vollständig geprüften Webseite gibt es zusätzlich „Mini-Audit PDF“. Das PDF enthält Scan-Zeitpunkt, Webseite, eine farbige Übersicht und alle neun Befunde mit den Beobachtungen. Lange Einzelbeobachtungen werden als Kurzfassung gekennzeichnet; die vollständigen Details bleiben im Tool. Das Dokument ist eine technische Vorprüfung, kein Rechtsgutachten. Die lokalen Tests laufen mit:
+Die Webseitenansicht exportiert CSV oder JSON. CSV enthält für jedes der neun Kriterien den Status. In den Details einer vollständig geprüften Webseite gibt es zusätzlich „Mini-Audit PDF“. Das PDF enthält Scan-Zeitpunkt, Webseite, eine farbige Übersicht und zu jedem der neun Kriterien eine kurze Erklärung sowie die konkrete Beobachtung. Lange Einzelbeobachtungen werden als Kurzfassung gekennzeichnet; die vollständigen Details bleiben im Tool. Das Dokument ist eine technische Vorprüfung, kein Rechtsgutachten. Die lokalen Tests laufen mit:
 
 ```powershell
 node --test
