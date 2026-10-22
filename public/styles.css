@@ -266,6 +266,7 @@ tbody tr:hover { background: #223238; }
 .inline-notice.error { border-color: var(--red); background: var(--red-bg); color: var(--red); }
 .company-panel { margin-top: 16px; }
 .company-hint { padding: 0 21px 20px; color: var(--muted); font-size: 10px; line-height: 1.6; }
+.company-hint a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .company-job { margin: 0 21px 21px; padding: 17px; border: 1px solid var(--line); background: #132329; }
 .company-job-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .company-job-head strong, .company-job-head small, .company-job-kicker { display: block; }

@@ -10,13 +10,14 @@ const screenshotDir = path.join(dataDir, 'screenshots');
 fs.mkdirSync(screenshotDir, { recursive: true, mode: 0o700 });
 
 function emptyState() {
-  return { sites: [], exclusions: [], runs: [], companyJobs: [], settings: { interaction: false } };
+  return { sites: [], exclusions: [], runs: [], companyJobs: [], companyLookupCache: {}, settings: { interaction: false } };
 }
 
 let state;
 try {
   state = { ...emptyState(), ...JSON.parse(fs.readFileSync(stateFile, 'utf8')) };
-  if (!Array.isArray(state.sites) || !Array.isArray(state.exclusions) || !Array.isArray(state.runs) || !Array.isArray(state.companyJobs)) throw new Error('Ungültige Zustandsstruktur.');
+  if (!Array.isArray(state.sites) || !Array.isArray(state.exclusions) || !Array.isArray(state.runs) || !Array.isArray(state.companyJobs)
+    || !state.companyLookupCache || typeof state.companyLookupCache !== 'object' || Array.isArray(state.companyLookupCache)) throw new Error('Ungültige Zustandsstruktur.');
 } catch (error) {
   if (error.code !== 'ENOENT') throw new Error(`Zustandsdatei ${stateFile} konnte nicht geladen werden: ${error.message}`);
   state = emptyState();

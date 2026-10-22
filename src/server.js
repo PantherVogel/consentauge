@@ -44,8 +44,9 @@ async function body(req) {
 
 function publicState() {
   const state = getState();
+  const { companyLookupCache, ...visibleState } = state;
   const running = runs.progress();
-  return { ...state, companyJobs: state.companyJobs.map(({ companies, ...job }) => job),
+  return { ...visibleState, companyJobs: state.companyJobs.map(({ companies, ...job }) => job),
     sites: state.sites.map(site => ({ ...site, excluded: isExcluded(site.url, state.exclusions) })),
     running: running && { id: running.id, total: running.total, completed: running.completed, current: running.current, stopRequested: running.stopRequested },
     capabilities: { browser: !!browserPath(), brave: !!process.env.BRAVE_SEARCH_API_KEY } };
@@ -81,7 +82,9 @@ function eligible(site, filters) {
 }
 
 const runs = createRunManager({ getState, save, id, scanSite, isExcluded, removeScreenshot });
-const companyJobs = createCompanyJobs({ getState, save, id, resolveCompany, addSites, isExcluded, runs });
+const companyJobs = createCompanyJobs({ getState, save, id,
+  resolveCompany: (company, options) => resolveCompany(company, { ...options, lookupCache: getState().companyLookupCache, saveLookupCache: save }),
+  addSites, isExcluded, runs });
 
 function authenticated(req) {
   if (!config.cloud) return true;
@@ -133,6 +136,14 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/api/company-import') {
         const companies = parseCompanyInput(data);
         if (!companies.length) throw new Error('Keine Unternehmensnamen gefunden.');
+        const job = companyJobs.start(companies);
+        return json(res, 202, { id: job.id, total: job.total });
+      }
+      if (url.pathname === '/api/company-import/retry') {
+        const previous = state.companyJobs.find(job => job.id === data.id);
+        if (!previous || !previous.finishedAt) throw new Error('Abgeschlossenen Firmenimport nicht gefunden.');
+        const companies = previous.companies.filter((_, index) => previous.results[index]?.status === 'unresolved');
+        if (!companies.length) throw new Error('Keine offenen Unternehmen zum erneuten Suchen vorhanden.');
         const job = companyJobs.start(companies);
         return json(res, 202, { id: job.id, total: job.total });
       }

@@ -35,6 +35,10 @@ test('Firmenlisten-Upload läuft im Hintergrund und zeigt ungeklärte Treffer', 
         assert.equal(state.companyJobs[0].results[0].status, 'unresolved');
         assert.equal(state.companyJobs[0].companies, undefined);
         assert.equal(state.sites.length, 0);
+        const retry = await fetch(`${base}/api/company-import/retry`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: state.companyJobs[0].id }) });
+        assert.equal(retry.status, 202);
+        assert.equal((await retry.json()).total, 1);
         return;
       }
       await new Promise(resolve => setTimeout(resolve, 50));

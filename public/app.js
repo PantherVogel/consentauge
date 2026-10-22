@@ -113,10 +113,10 @@ function renderCompanyJob() {
   const status = { resolving: 'Webseiten werden gesucht', scanning: 'Cookie-Banner werden geprüft', complete: 'Abgeschlossen', stopped: 'Gestoppt', interrupted: 'Unterbrochen', error: 'Fehler' }[job.status] || job.status;
   const progress = job.status === 'scanning' && state.running?.id === job.scanRunId
     ? `${state.running.completed} von ${state.running.total} Webseiten geprüft`
-    : `${job.completed} von ${job.total} Unternehmen zugeordnet`;
+    : `${job.completed} von ${job.total} Unternehmen bearbeitet`;
   const percent = job.status === 'scanning' ? (state.running?.total ? state.running.completed / state.running.total * 100 : 100)
     : job.total ? job.completed / job.total * 100 : 0;
-  panel.innerHTML = `<div class="company-job-head"><div><span class="company-job-kicker">LETZTER FIRMENIMPORT</span><strong>${esc(status)}</strong><small>${esc(progress)}${job.current ? ` · ${esc(job.current)}` : ''}</small></div>${active ? '<button class="text-button danger" id="stopCompanyImport">Stoppen</button>' : ''}</div>
+  panel.innerHTML = `<div class="company-job-head"><div><span class="company-job-kicker">LETZTER FIRMENIMPORT</span><strong>${esc(status)}</strong><small>${esc(progress)}${job.current ? ` · ${esc(job.current)}` : ''}</small></div>${active ? '<button class="text-button danger" id="stopCompanyImport">Stoppen</button>' : unresolved.length ? `<button class="text-button" id="retryCompanyImport" ${companyBusy ? 'disabled' : ''}>Offene erneut suchen →</button>` : ''}</div>
     <div class="company-progress"><div style="width:${Math.min(100, Math.max(0, percent))}%"></div></div>
     <div class="company-stats"><span><b>${matched}</b> Webseiten gefunden</span><span><b>${unresolved.length}</b> offen</span><span><b>${excluded}</b> ausgeschlossen</span></div>
     ${job.error ? `<div class="inline-notice error">${esc(job.error)}</div>` : ''}
@@ -173,12 +173,12 @@ async function importFile(file) {
   };
   reader.readAsDataURL(file);
 }
-async function startCompanyImport(data) {
+async function startCompanyImport(data, endpoint = '/api/company-import') {
   if (companyBusy) return;
   companyBusy = true;
   $('#startCompanyImport').disabled = true;
   try {
-    const result = await api('/api/company-import', data);
+    const result = await api(endpoint, data);
     $('#companyInput').value = '';
     $('#companyFileInput').value = '';
     await refresh(true);
@@ -216,6 +216,7 @@ document.addEventListener('click', async event => {
   const rescan = event.target.closest('[data-rescan]'); if (rescan) { closeDrawer(); return startScan([rescan.dataset.rescan]); }
   const source = event.target.closest('[data-source]'); if (source) { currentSource = source.dataset.source; return renderSource(); }
   if (event.target.closest('#stopCompanyImport')) { try { await api('/api/company-import/stop'); await refresh(true); toast('Firmenimport wird gestoppt.'); } catch (error) { toast(error.message, true); } return; }
+  if (event.target.closest('#retryCompanyImport')) return startCompanyImport({ id: state.companyJobs[0].id }, '/api/company-import/retry');
   const suggestion = event.target.closest('[data-company-url]');
   if (suggestion) {
     try {
