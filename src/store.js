@@ -10,13 +10,13 @@ const screenshotDir = path.join(dataDir, 'screenshots');
 fs.mkdirSync(screenshotDir, { recursive: true, mode: 0o700 });
 
 function emptyState() {
-  return { sites: [], exclusions: [], runs: [], settings: { interaction: false } };
+  return { sites: [], exclusions: [], runs: [], companyJobs: [], settings: { interaction: false } };
 }
 
 let state;
 try {
   state = { ...emptyState(), ...JSON.parse(fs.readFileSync(stateFile, 'utf8')) };
-  if (!Array.isArray(state.sites) || !Array.isArray(state.exclusions) || !Array.isArray(state.runs)) throw new Error('Ungültige Zustandsstruktur.');
+  if (!Array.isArray(state.sites) || !Array.isArray(state.exclusions) || !Array.isArray(state.runs) || !Array.isArray(state.companyJobs)) throw new Error('Ungültige Zustandsstruktur.');
 } catch (error) {
   if (error.code !== 'ENOENT') throw new Error(`Zustandsdatei ${stateFile} konnte nicht geladen werden: ${error.message}`);
   state = emptyState();
@@ -50,6 +50,11 @@ for (const site of state.sites) {
 for (const run of state.runs) {
   if (!run.finishedAt && (!config.cloud || !Array.isArray(run.siteIds))) {
     run.finishedAt = new Date().toISOString(); run.interrupted = true; run.status = 'interrupted'; interrupted = true;
+  }
+}
+for (const job of state.companyJobs) {
+  if (!job.finishedAt && (!config.cloud || !Array.isArray(job.companies))) {
+    job.finishedAt = new Date().toISOString(); job.status = 'interrupted'; interrupted = true;
   }
 }
 if (interrupted) save();

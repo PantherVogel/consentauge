@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseInput, isExcluded } = require('../src/import');
+const { parseInput, parseCompanyInput, isExcluded } = require('../src/import');
 
 function zip(entries) {
   const local = [], central = []; let offset = 0;
@@ -50,4 +50,25 @@ test('Negativliste behandelt Domain, Subdomain und Pfad', () => {
   assert.equal(isExcluded('https://beispiel.de', [{ rule: '*.beispiel.de' }]), false);
   assert.equal(isExcluded('https://shop.beispiel.de', [{ rule: '*.beispiel.de' }]), true);
   assert.equal(isExcluded('https://andere.de', [{ rule: 'beispiel.de' }]), false);
+});
+
+test('Firmenimport liest Namen ohne URL und übernimmt optionale Ortsdaten', () => {
+  const csv = 'Unternehmen;Land;Ort;Branche\nBFI Wien;Österreich;Wien;Bildung\nSiemens AG;Deutschland;München;Technik\nBFI Wien;Österreich;Wien;Bildung';
+  const rows = parseCompanyInput({ filename: 'firmen.csv', content: Buffer.from(csv).toString('base64') });
+  assert.deepEqual(rows, [
+    { name: 'BFI Wien', url: null, country: 'AT', city: 'Wien', industry: 'Bildung' },
+    { name: 'Siemens AG', url: null, country: 'DE', city: 'München', industry: 'Technik' }
+  ]);
+  assert.equal(parseCompanyInput({ text: 'Beispiel GmbH\nMuster AG' }).length, 2);
+  assert.equal(parseCompanyInput({ filename: 'firmen.json', content: Buffer.from(JSON.stringify({ companies: [{ companyName: 'Test GmbH' }] })).toString('base64') })[0].name, 'Test GmbH');
+});
+
+test('Firmenimport liest XLSX- und DOCX-Firmennamen', () => {
+  const xlsx = zip({
+    'xl/sharedStrings.xml': '<sst><si><t>Unternehmen</t></si><si><t>Land</t></si><si><t>Alpen GmbH</t></si><si><t>AT</t></si></sst>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row><c r="A2" t="s"><v>2</v></c><c r="B2" t="s"><v>3</v></c></row></sheetData></worksheet>'
+  });
+  assert.equal(parseCompanyInput({ filename: 'firmen.xlsx', content: xlsx.toString('base64') })[0].name, 'Alpen GmbH');
+  const docx = zip({ 'word/document.xml': '<w:document><w:p><w:r><w:t>Alpen GmbH</w:t></w:r></w:p><w:p><w:r><w:t>Wien AG</w:t></w:r></w:p></w:document>' });
+  assert.deepEqual(parseCompanyInput({ filename: 'firmen.docx', content: docx.toString('base64') }).map(item => item.name), ['Alpen GmbH', 'Wien AG']);
 });

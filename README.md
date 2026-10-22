@@ -14,6 +14,8 @@ Voraussetzung: Node.js 22 oder neuer sowie ein lokal installiertes Microsoft Edg
 2. `http://127.0.0.1:4387` im Browser öffnen.
 3. URLs einfügen oder eine Datei hochladen; anschließend „Scan starten“ wählen.
 
+Für eine Liste **ohne URLs** unter „Webseiten“ den Bereich „Unternehmensliste prüfen“ verwenden. Namen einfügen oder eine Datei hochladen; die Suche und der anschließende Scan starten automatisch.
+
 Es gibt keine npm-Abhängigkeiten und keine Installation zusätzlicher Pakete. Unter Windows startet der Scanner Edge/Chrome in einer eigenen, minimierten Sitzung. So werden CMPs erfasst, die im Headless-Modus nicht erscheinen. Die Sitzung nutzt ein temporäres Browserprofil. Wer kein Browserfenster im Hintergrund möchte, kann vor dem Start in PowerShell `$env:CMP_BROWSER_HEADLESS='1'` setzen. Turbogrün wurde in diesem Modus erfolgreich geprüft; einzelne andere CMPs können dort abweichend reagieren. Auch im Headless-Modus läuft lokal eine Browser-Engine, weil JavaScript, Klicks und Netzwerkanfragen geprüft werden. Falls Edge/Chrome an einem anderen Ort liegt, vor dem Start `CMP_BROWSER_PATH` auf die ausführbare Datei setzen. Ein anderer Port ist über `PORT` möglich.
 
 ## Schnelltest ohne Cloud
@@ -37,6 +39,8 @@ Ohne Schlüssel bleiben URL-Import und die freie [Wikidata-Firmensuche](https://
 ## Import und Auswahl
 
 - Direkte Eingabe von Domains und URLs.
+- Unternehmenslisten ohne URLs: ein Firmenname pro Zeile oder CSV, TSV, XLSX, DOCX, JSON und TXT hochladen. Bei Tabellen wird die Spalte `Unternehmen`, `Firma`, `Company` oder `Name` gelesen; optionale Spalten `Land`, `Ort` und `Branche` verbessern die Zuordnung. Eine JSON-Datei kann ein Array von Namen/Objekten oder ein Objekt mit `companies` enthalten. Bis zu 100 Unternehmen pro Import.
+- Zuerst sucht das Tool die offizielle Webseite in Wikidata. Falls dort keine eindeutige Zuordnung möglich ist, verwendet es bei vorhandenem `BRAVE_SEARCH_API_KEY` die Websuche. Eindeutige Treffer werden hinzugefügt und sofort interaktiv gescannt, einschließlich bereits vorhandener URLs. Mehrdeutige oder fehlende Treffer bleiben im Importbericht offen; vorgeschlagene URLs können dort nach Prüfung per Klick übernommen und gescannt werden. Die Negativliste wirkt auch hier.
 - Dateien: CSV, TSV, XLSX, DOCX, JSON und TXT bis 12 MB. Google Sheets und Google Docs als XLSX/CSV beziehungsweise DOCX exportieren.
 - Tabellen können Spalten für URL, Unternehmen, Branche, Unternehmensgröße und Umsatz enthalten. Fehlen Angaben, zeigt die App „Unbekannt“.
 - Negativliste für Domains (`beispiel.de`), Subdomains (`*.beispiel.de`) und URL-Pfade (`beispiel.de/karriere`). Sie wirkt bei Import, Suche und Scan.
@@ -86,4 +90,4 @@ Das Projekt enthält ein `Dockerfile` und `compose.yaml` für **eine** dauerhaft
 
 Die Cloud-Instanz startet nicht, wenn Passwort oder HTTPS-Origin fehlen. Ohne `APP_CLOUD_MODE=1` bindet die lokale App weiterhin nur an Loopback. Im Cloud-Modus werden Zugriffe auf private oder lokale Zieladressen bei Scans gesperrt. Für einen öffentlich erreichbaren Betrieb sollte zusätzlich die ausgehende Verbindung des Servers zu privaten Netzen und Cloud-Metadatenadressen per Firewall gesperrt werden. Der Container startet Chromium als unprivilegierter Benutzer; weil dessen eigene Sandbox im Container deaktiviert ist, gehört diese Netztrennung zur Einrichtung.
 
-Die JSON-Datei ist für eine einzelne Instanz ausgelegt. Deshalb keine zweite Replica oder einen zweiten Serverprozess auf dasselbe Datenverzeichnis starten. Vor Updates das Volume sichern. Lokale Ergebnisse aus `data/` werden nicht automatisch in die Cloud übertragen; dafür die Dateien `state.json` und `screenshots/` in das Cloud-Volume kopieren, während der Container gestoppt ist. Das Container-Setup konnte hier mangels installierter Docker-Umgebung nicht gebaut oder gestartet werden; die Cloud-Konfiguration und der HTTP-Passwortschutz sind lokal automatisiert geprüft.
+Die JSON-Datei ist für eine einzelne Instanz ausgelegt. Deshalb keine zweite Replica oder einen zweiten Serverprozess auf dasselbe Datenverzeichnis starten. Vor Updates das Volume sichern. Angefangene Firmenimporte und ihre Scans werden im Cloud-Modus nach einem Serverneustart fortgesetzt. Lokale Ergebnisse aus `data/` werden nicht automatisch in die Cloud übertragen; dafür die Dateien `state.json` und `screenshots/` in das Cloud-Volume kopieren, während der Container gestoppt ist. Das Container-Setup konnte hier mangels installierter Docker-Umgebung nicht gebaut oder gestartet werden; die Cloud-Konfiguration und der HTTP-Passwortschutz sind lokal automatisiert geprüft.

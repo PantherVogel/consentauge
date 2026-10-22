@@ -4,7 +4,9 @@ const path = require('node:path');
 const { timingSafeEqual } = require('node:crypto');
 const { loadConfig } = require('./config');
 const { getState, save, id, screenshotDir } = require('./store');
-const { parseInput, isExcluded } = require('./import');
+const { parseInput, parseCompanyInput, isExcluded } = require('./import');
+const { resolveCompany } = require('./company-resolver');
+const { createCompanyJobs } = require('./company-jobs');
 const { scanSite, browserPath } = require('./scanner');
 const { createRunManager } = require('./runs');
 const { csvCell } = require('./export');
@@ -43,7 +45,8 @@ async function body(req) {
 function publicState() {
   const state = getState();
   const running = runs.progress();
-  return { ...state, sites: state.sites.map(site => ({ ...site, excluded: isExcluded(site.url, state.exclusions) })),
+  return { ...state, companyJobs: state.companyJobs.map(({ companies, ...job }) => job),
+    sites: state.sites.map(site => ({ ...site, excluded: isExcluded(site.url, state.exclusions) })),
     running: running && { id: running.id, total: running.total, completed: running.completed, current: running.current, stopRequested: running.stopRequested },
     capabilities: { browser: !!browserPath(), brave: !!process.env.BRAVE_SEARCH_API_KEY } };
 }
@@ -78,6 +81,7 @@ function eligible(site, filters) {
 }
 
 const runs = createRunManager({ getState, save, id, scanSite, isExcluded, removeScreenshot });
+const companyJobs = createCompanyJobs({ getState, save, id, resolveCompany, addSites, isExcluded, runs });
 
 function authenticated(req) {
   if (!config.cloud) return true;
@@ -126,6 +130,15 @@ const server = http.createServer(async (req, res) => {
         if (!items.length) throw new Error('Keine gültigen URLs gefunden.');
         return json(res, 200, addSites(items));
       }
+      if (url.pathname === '/api/company-import') {
+        const companies = parseCompanyInput(data);
+        if (!companies.length) throw new Error('Keine Unternehmensnamen gefunden.');
+        const job = companyJobs.start(companies);
+        return json(res, 202, { id: job.id, total: job.total });
+      }
+      if (url.pathname === '/api/company-import/stop') {
+        return json(res, 200, { stopping: companyJobs.stop() });
+      }
       if (url.pathname === '/api/exclusions') {
         const rule = String(data.rule || '').trim().toLowerCase().replace(/^https?:\/\//, '');
         if (!rule || rule.length > 300) throw new Error('Ungültige Negativlisten-Regel.');
@@ -137,18 +150,19 @@ const server = http.createServer(async (req, res) => {
         save(); return json(res, 200, publicState());
       }
       if (url.pathname === '/api/sites/delete') {
-        if (runs.progress()) throw new Error('Während eines Scans können keine Seiten gelöscht werden.');
+        if (runs.progress() || companyJobs.isRunning()) throw new Error('Während eines Scans oder Firmenimports können keine Seiten gelöscht werden.');
         state.sites.filter(x => x.id === data.id).forEach(removeScreenshot);
         state.sites = state.sites.filter(x => x.id !== data.id);
         save(); return json(res, 200, publicState());
       }
       if (url.pathname === '/api/discover') {
+        if (companyJobs.isRunning()) throw new Error('Bitte den laufenden Firmenimport abwarten.');
         const provider = data.provider === 'brave' ? discovery.brave : discovery.wikidata;
         const items = await provider({ ...data, limit: Math.min(50, Math.max(1, Number(data.limit) || 30)) });
         return json(res, 200, { ...addSites(items), found: items.length });
       }
       if (url.pathname === '/api/scan') {
-        if (runs.progress()) throw new Error('Ein Scan läuft bereits.');
+        if (runs.progress() || companyJobs.isRunning()) throw new Error('Ein Scan oder Firmenimport läuft bereits.');
         const selected = Array.isArray(data.ids) && data.ids.length ? state.sites.filter(s => data.ids.includes(s.id)) : state.sites.filter(s => eligible(s, data.filters));
         if (!selected.length) throw new Error('Keine Webseiten für den Scan ausgewählt.');
         if (selected.length > 100) throw new Error('Maximal 100 Webseiten pro Durchlauf.');
@@ -173,6 +187,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(config.port, config.bindHost, () => {
   console.log(`ConsentAuge: ${config.publicOrigin || `http://127.0.0.1:${config.port}`}`);
   if (config.cloud && runs.resume()) console.log('Unterbrochener Scan wird fortgesetzt.');
+  if (config.cloud && companyJobs.resume()) console.log('Unterbrochene Unternehmensliste wird fortgesetzt.');
 });
 
 let closing = false;
@@ -180,6 +195,7 @@ async function shutdown() {
   if (closing) return;
   closing = true;
   server.close();
+  await companyJobs.shutdown();
   await runs.shutdown();
   process.exit(0);
 }

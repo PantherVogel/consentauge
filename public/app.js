@@ -1,11 +1,12 @@
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
-let state = { sites: [], exclusions: [], runs: [], capabilities: {} };
+let state = { sites: [], exclusions: [], runs: [], companyJobs: [], capabilities: {} };
 let currentView = 'overview';
 let currentSource = 'wikidata';
 let selected = new Set();
 let activeDetail = null;
 let busy = false;
+let companyBusy = false;
 let toastTimer;
 
 function esc(value) { return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
@@ -95,8 +96,32 @@ function renderOverview() {
   if (running) { $('#progressText').textContent = `${running.completed} / ${running.total} · ${host(running.current) || 'Vorbereitung'}`; $('#progressFill').style.width = `${running.total ? running.completed / running.total * 100 : 0}%`; }
   $('#browserStatus').textContent = state.capabilities.browser ? 'Browser gefunden' : 'Browser fehlt';
   $('#browserStatus').classList.toggle('unavailable', !state.capabilities.browser);
-  $('#heroScan').disabled = !!running || !state.sites.length;
-  $('#scanSelected').disabled = !!running || !state.sites.length;
+  const companyActive = ['resolving', 'scanning'].includes(state.companyJobs?.[0]?.status);
+  $('#heroScan').disabled = !!running || companyActive || !state.sites.length;
+  $('#scanSelected').disabled = !!running || companyActive || !state.sites.length;
+}
+function renderCompanyJob() {
+  const job = state.companyJobs?.[0];
+  const panel = $('#companyJob');
+  panel.classList.toggle('hidden', !job);
+  $('#startCompanyImport').disabled = companyBusy || !!state.running || ['resolving', 'scanning'].includes(job?.status);
+  if (!job) return;
+  const active = ['resolving', 'scanning'].includes(job.status);
+  const matched = job.siteIds?.length || 0;
+  const unresolved = job.results?.filter(item => item.status === 'unresolved') || [];
+  const excluded = job.results?.filter(item => item.status === 'excluded').length || 0;
+  const status = { resolving: 'Webseiten werden gesucht', scanning: 'Cookie-Banner werden geprüft', complete: 'Abgeschlossen', stopped: 'Gestoppt', interrupted: 'Unterbrochen', error: 'Fehler' }[job.status] || job.status;
+  const progress = job.status === 'scanning' && state.running?.id === job.scanRunId
+    ? `${state.running.completed} von ${state.running.total} Webseiten geprüft`
+    : `${job.completed} von ${job.total} Unternehmen zugeordnet`;
+  const percent = job.status === 'scanning' ? (state.running?.total ? state.running.completed / state.running.total * 100 : 100)
+    : job.total ? job.completed / job.total * 100 : 0;
+  panel.innerHTML = `<div class="company-job-head"><div><span class="company-job-kicker">LETZTER FIRMENIMPORT</span><strong>${esc(status)}</strong><small>${esc(progress)}${job.current ? ` · ${esc(job.current)}` : ''}</small></div>${active ? '<button class="text-button danger" id="stopCompanyImport">Stoppen</button>' : ''}</div>
+    <div class="company-progress"><div style="width:${Math.min(100, Math.max(0, percent))}%"></div></div>
+    <div class="company-stats"><span><b>${matched}</b> Webseiten gefunden</span><span><b>${unresolved.length}</b> offen</span><span><b>${excluded}</b> ausgeschlossen</span></div>
+    ${job.error ? `<div class="inline-notice error">${esc(job.error)}</div>` : ''}
+    ${unresolved.length ? `<div class="company-unresolved"><h4>Diese Unternehmen bitte prüfen</h4>${unresolved.map(item => `<div class="company-unresolved-row"><div><strong>${esc(item.name)}</strong><small>${esc(item.reason)}</small></div>${item.suggestions?.length ? `<div class="company-suggestions">${item.suggestions.map(candidate => `<button class="company-suggestion" data-company-url="${esc(candidate.url)}" data-company-name="${esc(item.name)}" ${active ? 'disabled' : ''} title="${esc(candidate.source)}: ${esc(candidate.label)}">${esc(host(candidate.url))} ↗</button>`).join('')}</div>` : ''}</div>`).join('')}</div>` : ''}
+    <p class="company-job-note">Vorschläge werden erst nach einem Klick übernommen und geprüft. Alternativ kannst du eine URL oben direkt hinzufügen.</p>`;
 }
 function renderExclusions() {
   $('#exclusionCount').textContent = state.exclusions.length;
@@ -111,7 +136,7 @@ function renderSource() {
   $('#sourceLabel').style.background = brave && !state.capabilities.brave ? 'var(--red-bg)' : '';
 }
 function render() {
-  renderOverview(); renderTable(); renderExclusions(); renderSource();
+  renderOverview(); renderTable(); renderExclusions(); renderSource(); renderCompanyJob();
   if (activeDetail) { const site = state.sites.find(s => s.id === activeDetail); if (site) renderDetail(site); else closeDrawer(); }
 }
 function renderDetail(site) {
@@ -148,6 +173,26 @@ async function importFile(file) {
   };
   reader.readAsDataURL(file);
 }
+async function startCompanyImport(data) {
+  if (companyBusy) return;
+  companyBusy = true;
+  $('#startCompanyImport').disabled = true;
+  try {
+    const result = await api('/api/company-import', data);
+    $('#companyInput').value = '';
+    $('#companyFileInput').value = '';
+    await refresh(true);
+    toast(`${result.total} Unternehmen übernommen. Die Webseiten werden jetzt gesucht und geprüft.`);
+  } catch (error) { toast(error.message, true); }
+  finally { companyBusy = false; renderCompanyJob(); }
+}
+async function importCompanyFile(file) {
+  if (!file) return;
+  if (file.size > 12 * 1024 * 1024) return toast('Datei ist größer als 12 MB.', true);
+  const reader = new FileReader();
+  reader.onload = () => startCompanyImport({ filename: file.name, content: String(reader.result).split(',')[1] });
+  reader.readAsDataURL(file);
+}
 async function startScan(ids = null) {
   try {
     const result = await api('/api/scan', { ids: ids || [...selected], filters: ids || selected.size ? {} : currentFilters(), interaction: $('#interactionToggle').checked });
@@ -170,6 +215,18 @@ document.addEventListener('click', async event => {
   const rule = event.target.closest('[data-remove-rule]'); if (rule) { try { await api('/api/exclusions/delete', { id: rule.dataset.removeRule }); await refresh(true); toast('Regel entfernt.'); } catch (error) { toast(error.message, true); } return; }
   const rescan = event.target.closest('[data-rescan]'); if (rescan) { closeDrawer(); return startScan([rescan.dataset.rescan]); }
   const source = event.target.closest('[data-source]'); if (source) { currentSource = source.dataset.source; return renderSource(); }
+  if (event.target.closest('#stopCompanyImport')) { try { await api('/api/company-import/stop'); await refresh(true); toast('Firmenimport wird gestoppt.'); } catch (error) { toast(error.message, true); } return; }
+  const suggestion = event.target.closest('[data-company-url]');
+  if (suggestion) {
+    try {
+      await api('/api/import', { text: suggestion.dataset.companyUrl });
+      await refresh(true);
+      const site = state.sites.find(item => item.url === suggestion.dataset.companyUrl);
+      if (!site) throw new Error('Webseite konnte nicht übernommen werden. Bitte Negativliste prüfen.');
+      await startScan([site.id]);
+    } catch (error) { toast(error.message, true); }
+    return;
+  }
 });
 document.addEventListener('change', event => {
   if (event.target.matches('[data-select]')) { event.target.checked ? selected.add(event.target.dataset.select) : selected.delete(event.target.dataset.select); $('#tableFooter').textContent = `${filteredSites().length} von ${state.sites.length} Webseiten · ${selected.size} ausgewählt`; }
@@ -180,6 +237,15 @@ $('#clearSelection').addEventListener('click', () => { selected.clear(); renderT
 $('#importTop').addEventListener('click', () => { go('sites'); $('#importPanel').scrollIntoView({ behavior: 'smooth' }); });
 $('#importUrls').addEventListener('click', importText);
 $('#fileInput').addEventListener('change', event => importFile(event.target.files[0]));
+$('#startCompanyImport').addEventListener('click', () => {
+  const text = $('#companyInput').value.trim();
+  if (!text) return toast('Bitte mindestens ein Unternehmen eingeben oder eine Datei auswählen.', true);
+  startCompanyImport({ text });
+});
+$('#companyFileInput').addEventListener('change', event => importCompanyFile(event.target.files[0]));
+$('#companyDropzone').addEventListener('dragover', event => { event.preventDefault(); event.currentTarget.classList.add('dragover'); });
+$('#companyDropzone').addEventListener('dragleave', event => event.currentTarget.classList.remove('dragover'));
+$('#companyDropzone').addEventListener('drop', event => { event.preventDefault(); event.currentTarget.classList.remove('dragover'); importCompanyFile(event.dataTransfer.files[0]); });
 $('#dropzone').addEventListener('dragover', event => { event.preventDefault(); event.currentTarget.classList.add('dragover'); });
 $('#dropzone').addEventListener('dragleave', event => event.currentTarget.classList.remove('dragover'));
 $('#dropzone').addEventListener('drop', event => { event.preventDefault(); event.currentTarget.classList.remove('dragover'); importFile(event.dataTransfer.files[0]); });
@@ -194,4 +260,4 @@ $('#exportJson').addEventListener('click', () => location.href = '/api/export?fo
 $('#closeDrawer').addEventListener('click', closeDrawer);
 $('#drawerBackdrop').addEventListener('click', closeDrawer);
 document.addEventListener('keydown', event => { if (event.key === 'Escape') closeDrawer(); });
-refresh(); setInterval(() => { if (state.running) refresh(true); }, 1800);
+refresh(); setInterval(() => { if (state.running || ['resolving', 'scanning'].includes(state.companyJobs?.[0]?.status)) refresh(true); }, 1800);

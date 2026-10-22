@@ -92,6 +92,13 @@ function docxText(buffer) {
   return `${text}\n${links.join('\n')}`;
 }
 
+function docxLines(buffer) {
+  const xml = zipEntries(buffer).get('word/document.xml') || '';
+  return [...xml.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)]
+    .map(paragraph => [...paragraph[1].matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g)].map(part => decodeXml(part[1])).join('').trim())
+    .filter(Boolean);
+}
+
 function normalizeUrl(value) {
   if (typeof value !== 'string') return null;
   const raw = value.trim().replace(/^[<(["']+|[>)\],;"']+$/g, '');
@@ -159,6 +166,60 @@ function parseInput({ filename = '', content = '', text = '' }) {
   })).filter(o => o.url && !seen.has(o.url) && seen.add(o.url));
 }
 
+function companyRowObjects(rows) {
+  if (!rows.length) return [];
+  const headers = rows[0].map(value => String(value || '').trim().toLowerCase());
+  const index = (...names) => headers.findIndex(header => names.some(name => header === name));
+  const nameIndex = index('unternehmen', 'firma', 'firmenname', 'company', 'company name', 'name');
+  const urlIndex = index('url', 'website', 'webseite', 'domain', 'homepage', 'link');
+  const countryIndex = index('land', 'country', 'staat');
+  const cityIndex = index('ort', 'stadt', 'city', 'sitz');
+  const industryIndex = index('branche', 'industry', 'sector');
+  const hasHeader = [nameIndex, urlIndex, countryIndex, cityIndex, industryIndex].some(position => position >= 0);
+  return rows.slice(hasHeader ? 1 : 0).map(row => ({
+    name: row[nameIndex >= 0 ? nameIndex : 0] || '',
+    url: urlIndex >= 0 ? row[urlIndex] || '' : '',
+    country: countryIndex >= 0 ? row[countryIndex] || '' : '',
+    city: cityIndex >= 0 ? row[cityIndex] || '' : '',
+    industry: industryIndex >= 0 ? row[industryIndex] || '' : ''
+  }));
+}
+
+function parseCompanyInput({ filename = '', content = '', text = '' }) {
+  const ext = filename.toLowerCase().split('.').pop();
+  let objects;
+  if (content) {
+    const buffer = Buffer.from(content, 'base64');
+    if (buffer.length > 12 * 1024 * 1024) throw new Error('Datei ist größer als 12 MB.');
+    if (ext === 'xlsx') objects = companyRowObjects(xlsxRows(buffer));
+    else if (ext === 'docx') objects = docxLines(buffer).map(name => ({ name }));
+    else if (ext === 'json') {
+      const value = JSON.parse(buffer.toString('utf8'));
+      const list = Array.isArray(value) ? value : value.companies || value.unternehmen || value.sites || [];
+      if (!Array.isArray(list)) throw new Error('JSON muss eine Liste von Unternehmen enthalten.');
+      objects = list.map(item => typeof item === 'string' ? { name: item } : item);
+    } else if (['csv', 'tsv'].includes(ext)) {
+      const raw = buffer.toString('utf8').replace(/^\uFEFF/, '');
+      const delimiter = ext === 'tsv' ? '\t' : raw.split(/\r?\n/, 1)[0].includes(';') ? ';' : ',';
+      objects = companyRowObjects(parseDelimited(raw, delimiter));
+    } else objects = buffer.toString('utf8').split(/\r?\n/).map(name => ({ name }));
+  } else objects = String(text).split(/\r?\n/).map(name => ({ name }));
+  const seen = new Set();
+  const companies = objects.map(item => {
+    const value = typeof item === 'object' && item !== null ? item : {};
+    const rawName = String(value.name || value.companyName || value.company || value.unternehmen || value.firmenname || value.firma || '').trim();
+    const url = normalizeUrl(String(value.url || value.website || value.webseite || value.domain || '')) || normalizeUrl(rawName);
+    const name = (url && (!rawName || normalizeUrl(rawName)) ? new URL(url).hostname : rawName).replace(/\s+/g, ' ').slice(0, 160);
+    const countryRaw = String(value.country || value.land || '').trim().toLowerCase();
+    const country = /^(at|österreich|austria)$/.test(countryRaw) ? 'AT' : /^(de|deutschland|germany)$/.test(countryRaw) ? 'DE' : /^(ch|schweiz|switzerland|suisse)$/.test(countryRaw) ? 'CH' : '';
+    return { name, url, country, city: String(value.city || value.ort || value.stadt || '').trim().slice(0, 100),
+      industry: String(value.industry || value.branche || '').trim().slice(0, 120) };
+  }).filter(item => item.name.length >= 2 && !/^(?:unternehmen|firma|company|name)$/i.test(item.name))
+    .filter(item => { const key = `${item.name.toLocaleLowerCase('de')}|${item.country}`; if (seen.has(key)) return false; seen.add(key); return true; });
+  if (companies.length > 100) throw new Error('Maximal 100 Unternehmen pro Import.');
+  return companies;
+}
+
 function isExcluded(url, rules) {
   let parsed;
   try { parsed = new URL(url); } catch { return false; }
@@ -176,4 +237,4 @@ function isExcluded(url, rules) {
   });
 }
 
-module.exports = { parseInput, normalizeUrl, isExcluded, parseDelimited };
+module.exports = { parseInput, parseCompanyInput, normalizeUrl, isExcluded, parseDelimited };
