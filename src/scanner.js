@@ -401,13 +401,31 @@ function firedRequest(value) {
     const parsed = new URL(value), host = parsed.hostname, resource = parsed.pathname;
     if (hostMatches(host, 'google-analytics.com') && /\/((g|j)\/)?collect\b/i.test(resource)) return 'Google Analytics';
     if (hostMatches(host, 'facebook.com') && /\/tr\/?$/i.test(resource)) return 'Meta/Facebook';
-    if ((hostMatches(host, 'doubleclick.net') || hostMatches(host, 'googleadservices.com')) && /\/(pagead|activityi|conversion)/i.test(resource)) return 'Google Ads';
+    if ((hostMatches(host, 'doubleclick.net') || hostMatches(host, 'googleadservices.com')) &&
+      /\/(?:activityi|conversion|pagead\/(?:conversion|viewthroughconversion|1p-conversion|1p-user-list))(?:\/|$)/i.test(resource)) return 'Google Ads';
     if (hostMatches(host, 'clarity.ms') && /\/collect/i.test(resource)) return 'Microsoft Clarity';
     if (hostMatches(host, 'hotjar.com') && /\/(api|track|events)/i.test(resource)) return 'Hotjar';
     if (hostMatches(host, 'tiktok.com') && /\/api\/v\d+\/pixel(?:\/|$)/i.test(resource)) return 'TikTok';
     if (hostMatches(host, 'snapchat.com') && /\/(p|pixel)/i.test(resource)) return 'Snapchat';
     return null;
   } catch { return null; }
+}
+
+function advertisingEndpoints(requests) {
+  const seen = new Set();
+  return requests.map(request => {
+    try {
+      const parsed = new URL(request), host = parsed.hostname, resource = parsed.pathname;
+      let provider = null;
+      if (['securepubads.g.doubleclick.net', 'pubads.g.doubleclick.net'].includes(host) && /^\/gampad\/(?:live\/)?ads(?:\/|$)/i.test(resource)) provider = 'Google Ad Manager';
+      else if (host === 'googleads.g.doubleclick.net' && /^\/pagead\/ads(?:\/|$)/i.test(resource)) provider = 'Google Ads';
+      if (!provider) return null;
+      const endpoint = `${parsed.origin}${resource}`;
+      if (seen.has(endpoint)) return null;
+      seen.add(endpoint);
+      return { provider, endpoint };
+    } catch { return null; }
+  }).filter(Boolean);
 }
 
 function trackingEndpoints(requests) {
@@ -471,6 +489,7 @@ function thirdPartyHosts(requests, pageUrl) {
 function externalService(host) {
   if (hostMatches(host, 'cookiebot.com')) return { name: 'Cookiebot (Usercentrics)', type: 'Consent-Verwaltung', uncertain: false };
   if (hostMatches(host, 'googletagmanager.com')) return { name: 'Google Tag Manager', type: 'Tag-Manager geladen', uncertain: true };
+  if (host === 'securepubads.g.doubleclick.net') return { name: 'Google Publisher Tag (Ad Manager)', type: 'Werbetechnik geladen; noch kein Werbeaufruf belegt', uncertain: true };
   const known = PROVIDERS.find(provider => provider.domains.some(domain => hostMatches(host, domain)));
   if (known) return { name: known.name, type: 'externe Verbindung', uncertain: true };
   return { name: `Unbekannter Dienst (${host})`, type: 'externe Verbindung', uncertain: true };
@@ -629,13 +648,15 @@ async function actionTest(cdp, url, key, signal) {
 function evaluateChecks({ snapshot, initialRequests, settings, settingsOpenedVia, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction }) {
   const tracking = trackingEndpoints(initialRequests);
   const scriptLoads = trackingScriptLoads(initialRequests);
+  const adRequests = advertisingEndpoints(initialRequests);
   const externalHosts = thirdPartyHosts(initialRequests, snapshot.finalUrl);
   const cmpUnobserved = !snapshot.banner && (snapshot.cmpHint || snapshot.frameHint);
   const checks = [];
   const observedServices = new Map();
   for (const item of tracking) observedServices.set(item.provider, 'Tracking-Anfrage');
   for (const item of scriptLoads) if (!observedServices.has(item.provider)) observedServices.set(item.provider, 'Skript geladen');
-  const otherHosts = externalHosts.filter(host => !tracking.some(item => new URL(item.endpoint).hostname === host) && !scriptLoads.some(item => new URL(item.endpoint).hostname === host));
+  for (const item of adRequests) if (!observedServices.has(item.provider)) observedServices.set(item.provider, 'Werbeanfrage; Consent-Signal manuell prüfen');
+  const otherHosts = externalHosts.filter(host => !tracking.some(item => new URL(item.endpoint).hostname === host) && !scriptLoads.some(item => new URL(item.endpoint).hostname === host) && !adRequests.some(item => new URL(item.endpoint).hostname === host));
   for (const host of otherHosts) {
     const service = externalService(host);
     if (!observedServices.has(service.name)) observedServices.set(service.name, service.type);
@@ -644,7 +665,7 @@ function evaluateChecks({ snapshot, initialRequests, settings, settingsOpenedVia
   const uncertainHosts = otherHosts.filter(host => externalService(host).uncertain);
   const unknownHosts = otherHosts.filter(host => externalService(host).name.startsWith('Unbekannter Dienst'));
   const externalEvidence = unknownHosts.length ? `${unknownHosts.length} weitere externe Verbindung${unknownHosts.length === 1 ? '' : 'en'} ohne eindeutige Dienstzuordnung; Art und Zweck müssen geprüft werden.` : '';
-  checks.push(check('trackers', 'Drittanbieter vor Zustimmung', cmpUnobserved ? 'unknown' : tracking.length || scriptLoads.length ? 'fail' : uncertainHosts.length ? 'unknown' : 'pass',
+  checks.push(check('trackers', 'Drittanbieter vor Zustimmung', cmpUnobserved ? 'unknown' : tracking.length || scriptLoads.length ? 'fail' : adRequests.length || uncertainHosts.length ? 'unknown' : 'pass',
     cmpUnobserved ? `CMP im Test-Browser nicht sichtbar; ${trackingEvidence || 'keine externen Dienste erfasst'}. Verhalten mit sichtbarem Banner manuell prüfen.` : [trackingEvidence, externalEvidence].filter(Boolean).join('\n') || 'Keine externen Hosts oder bekannten Tracking-Anfragen im Beobachtungsfenster erkannt.'));
   checks.push(check('banner', 'Consent-Banner vorhanden', snapshot.banner ? 'pass' : cmpUnobserved ? 'unknown' : 'fail', snapshot.banner ? `Sichtbares Banner${snapshot.triggeredByScroll ? ' nach Scrollen' : ''}: ${snapshot.element.tag.toLowerCase()}${snapshot.element.id ? `#${snapshot.element.id}` : ''}.` : cmpUnobserved ? 'CMP-Code erkannt, aber kein sichtbares Banner im Test-Browser; manuell prüfen.' : 'Kein sichtbares Consent-Banner erkannt.'));
   let buttonsStatus = 'unknown', buttonsEvidence = 'Interaktive Prüfung deaktiviert.';
@@ -818,7 +839,7 @@ async function scanSite(url, { interaction = true, signal } = {}) {
     const checks = evaluateChecks({ snapshot, initialRequests, settings, settingsOpenedVia, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction });
     return { url, finalUrl: snapshot.finalUrl, title: snapshot.pageTitle, checkedAt: new Date().toISOString(), checks,
       screenshot, bannerText: snapshot.bannerText || '', buttons: snapshot.buttons || [],
-      diagnostics: { initialTrackingEndpoints: trackingEndpoints(initialRequests), initialTrackingScripts: trackingScriptLoads(initialRequests),
+      diagnostics: { initialTrackingEndpoints: trackingEndpoints(initialRequests), initialTrackingScripts: trackingScriptLoads(initialRequests), initialAdRequests: advertisingEndpoints(initialRequests),
         thirdPartyHosts: thirdPartyHosts(initialRequests, snapshot.finalUrl),
         observedProviders: [...new Set(acceptedRequests.map(providerFor).filter(Boolean).map(x => x.name))], observedCookieNames: cookies.map(x => x.name).slice(0, 80), requestCount: initialRequests.length },
       score: checks.every(c => c.status !== 'unknown') ? Math.round(100 * checks.filter(c => c.status === 'pass').length / checks.length) : null,
@@ -830,4 +851,4 @@ async function scanSite(url, { interaction = true, signal } = {}) {
   finally { await session.stop(); }
 }
 
-module.exports = { scanSite, browserPath, evaluateChecks, firedRequest, trackingEndpoints, trackingScriptLoads, thirdPartyHosts, challengeReason, scripts: { inspect: INSPECT_SCRIPT, settings: SETTINGS_SCRIPT, disclosure: DISCLOSURE_SCRIPT, withdrawal: WITHDRAW_SCRIPT } };
+module.exports = { scanSite, browserPath, evaluateChecks, firedRequest, trackingEndpoints, trackingScriptLoads, advertisingEndpoints, thirdPartyHosts, challengeReason, scripts: { inspect: INSPECT_SCRIPT, settings: SETTINGS_SCRIPT, disclosure: DISCLOSURE_SCRIPT, withdrawal: WITHDRAW_SCRIPT } };

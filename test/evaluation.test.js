@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { evaluateChecks, firedRequest, trackingEndpoints, trackingScriptLoads, thirdPartyHosts, challengeReason, scripts } = require('../src/scanner');
+const { evaluateChecks, firedRequest, trackingEndpoints, trackingScriptLoads, advertisingEndpoints, thirdPartyHosts, challengeReason, scripts } = require('../src/scanner');
 
 test('Browser-Skripte sind syntaktisch gültig', () => {
   for (const script of Object.values(scripts)) assert.doesNotThrow(() => new Function(script));
@@ -15,6 +15,36 @@ test('Tag-Manager-Laden zählt nicht als Tracking-Event, GA4 Collect schon', () 
   assert.deepEqual(trackingEndpoints(['https://www.facebook.com/tr?id=123', 'https://www.facebook.com/tr?id=456']), [
     { provider: 'Meta/Facebook', endpoint: 'https://www.facebook.com/tr' }
   ]);
+});
+
+test('Google Publisher Tag Bibliotheken und Konfiguration sind keine Tracking-Anfragen', () => {
+  const requests = [
+    'https://securepubads.g.doubleclick.net/tag/js/gpt.js',
+    'https://securepubads.g.doubleclick.net/pagead/managed/js/gpt/m202610200101/pubads_impl.js',
+    'https://securepubads.g.doubleclick.net/pagead/ppub_config?ippd=www.galeria.de',
+    'https://securepubads.g.doubleclick.net/pagead/managed/dict/m202610200101/gpt'
+  ];
+  assert.deepEqual(requests.map(firedRequest), [null, null, null, null]);
+  assert.deepEqual(advertisingEndpoints(requests), []);
+  const tracker = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.galeria.de/' },
+    initialRequests: requests, legalViews: {}, interaction: false }).find(check => check.id === 'trackers');
+  assert.equal(tracker.status, 'unknown');
+  assert.match(tracker.evidence, /Google Publisher Tag \(Ad Manager\) — Werbetechnik geladen/);
+  assert.doesNotMatch(tracker.evidence, /Tracking-Anfrage/);
+});
+
+test('Google-Werbeanfrage bleibt unklar, Conversion-Tracking ist ein auffälliger Befund', () => {
+  const adRequest = 'https://securepubads.g.doubleclick.net/gampad/ads?iu=%2F1234%2Fbeispiel';
+  assert.equal(firedRequest(adRequest), null);
+  assert.deepEqual(advertisingEndpoints([adRequest]), [{ provider: 'Google Ad Manager', endpoint: 'https://securepubads.g.doubleclick.net/gampad/ads' }]);
+  const snapshot = { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.galeria.de/' };
+  const adCheck = evaluateChecks({ snapshot, initialRequests: [adRequest], legalViews: {}, interaction: false }).find(check => check.id === 'trackers');
+  assert.equal(adCheck.status, 'unknown');
+  assert.match(adCheck.evidence, /Google Ad Manager — Werbeanfrage/);
+  const conversion = 'https://www.googleadservices.com/pagead/conversion/12345/';
+  const conversionCheck = evaluateChecks({ snapshot, initialRequests: [conversion], legalViews: {}, interaction: false }).find(check => check.id === 'trackers');
+  assert.equal(conversionCheck.status, 'fail');
+  assert.match(conversionCheck.evidence, /Google Ads — Tracking-Anfrage/);
 });
 
 test('bekannte Marketing-Skripte werden als Skriptabrufe und nicht als Tracking-Events ausgewiesen', () => {

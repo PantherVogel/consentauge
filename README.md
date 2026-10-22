@@ -49,7 +49,7 @@ Ohne Schlüssel bleiben URL-Import, die freie [Wikidata-Firmensuche](https://www
 
 ## Neun Prüfkriterien
 
-1. Bekannte Tracking-Anfragen und geladene Tracking-/Marketing-Skripte vor Einwilligung: unter anderem GA4, Meta Pixel, Google Ads, Clarity, Microsoft UET, Klaviyo und ABlyft. Das Ergebnis unterscheidet ausdrücklich zwischen gesendeten Events und bloßen Skriptabrufen. Ein bloß geladener Tag Manager zählt nicht automatisch als Event.
+1. Bekannte Tracking-Anfragen und geladene Tracking-/Marketing-Skripte vor Einwilligung: unter anderem GA4, Meta Pixel, Google Ads, Clarity, Microsoft UET, Klaviyo und ABlyft. Das Ergebnis unterscheidet ausdrücklich zwischen gesendeten Events, bloßen Skriptabrufen und Werbeanfragen. Google-Publisher-Tag-Dateien wie `gpt.js`, `pubads_impl.js` oder `ppub_config` zählen nicht als Tracking-Event. Ein Google-Ad-Manager-Werbeaufruf (`/gampad/ads`) bleibt ohne Prüfung des Consent-Signals und des Speicherzugriffs „unklar“. Ein bloß geladener Tag Manager zählt ebenfalls nicht automatisch als Event.
 2. Sichtbares Consent-Banner.
 3. „Akzeptieren“ und „Ablehnen“ auf erster Ebene, mit Klick und Prüfung nach Neuladen.
 4. Vergleich von Fläche, Schriftgröße, Deckkraft und Hintergrund der beiden Buttons; Grenzfälle bleiben „unklar“.
