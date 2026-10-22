@@ -16,7 +16,7 @@ Voraussetzung: Node.js 22 oder neuer sowie ein lokal installiertes Microsoft Edg
 
 Für eine Liste **ohne URLs** unter „Webseiten“ den Bereich „Unternehmensliste prüfen“ verwenden. Namen einfügen oder eine Datei hochladen; die Suche und der anschließende Scan starten automatisch.
 
-Es gibt keine npm-Abhängigkeiten und keine Installation zusätzlicher Pakete. Unter Windows startet der Scanner Edge/Chrome in einer eigenen, minimierten Sitzung. So werden CMPs erfasst, die im Headless-Modus nicht erscheinen. Die Sitzung nutzt ein temporäres Browserprofil. Wer kein Browserfenster im Hintergrund möchte, kann vor dem Start in PowerShell `$env:CMP_BROWSER_HEADLESS='1'` setzen. Turbogrün wurde in diesem Modus erfolgreich geprüft; einzelne andere CMPs können dort abweichend reagieren. Auch im Headless-Modus läuft lokal eine Browser-Engine, weil JavaScript, Klicks und Netzwerkanfragen geprüft werden. Falls Edge/Chrome an einem anderen Ort liegt, vor dem Start `CMP_BROWSER_PATH` auf die ausführbare Datei setzen. Ein anderer Port ist über `PORT` möglich.
+Bei manuellem Start vor dem ersten Mal `npm ci` im Projektordner ausführen; `start.cmd` erledigt das bei Bedarf selbst. Die PDF-Erstellung nutzt das lokal installierte Paket PDFKit; dafür sind weder Cloud noch API-Schlüssel nötig. Unter Windows startet der Scanner Edge/Chrome in einer eigenen, minimierten Sitzung. So werden CMPs erfasst, die im Headless-Modus nicht erscheinen. Die Sitzung nutzt ein temporäres Browserprofil. Wer kein Browserfenster im Hintergrund möchte, kann vor dem Start in PowerShell `$env:CMP_BROWSER_HEADLESS='1'` setzen. Turbogrün wurde in diesem Modus erfolgreich geprüft; einzelne andere CMPs können dort abweichend reagieren. Auch im Headless-Modus läuft lokal eine Browser-Engine, weil JavaScript, Klicks und Netzwerkanfragen geprüft werden. Falls Edge/Chrome an einem anderen Ort liegt, vor dem Start `CMP_BROWSER_PATH` auf die ausführbare Datei setzen. Ein anderer Port ist über `PORT` möglich.
 
 ## Schnelltest ohne Cloud
 
@@ -63,7 +63,7 @@ Grün bedeutet „technisch erfüllt“, Rot „auffällig/nicht erfüllt“ und
 
 ## Export und Tests
 
-Die Webseitenansicht exportiert CSV oder JSON. CSV enthält für jedes der neun Kriterien den Status. Die lokalen Importtests laufen mit:
+Die Webseitenansicht exportiert CSV oder JSON. CSV enthält für jedes der neun Kriterien den Status. In den Details einer vollständig geprüften Webseite gibt es zusätzlich „Mini-Audit PDF“. Das PDF enthält Scan-Zeitpunkt, Webseite, eine farbige Übersicht und alle neun Befunde mit den Beobachtungen. Lange Einzelbeobachtungen werden als Kurzfassung gekennzeichnet; die vollständigen Details bleiben im Tool. Das Dokument ist eine technische Vorprüfung, kein Rechtsgutachten. Die lokalen Tests laufen mit:
 
 ```powershell
 node --test

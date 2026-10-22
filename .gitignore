@@ -1,5 +1,7 @@
 data/
 node_modules/
+.npm-cache/
+output/
 .DS_Store
 .env
 .env.*

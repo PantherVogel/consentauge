@@ -1,6 +1,9 @@
 .git
 data
 node_modules
+.npm-cache
+output
+tmp
 .env
 test
 beispiel-urls.csv

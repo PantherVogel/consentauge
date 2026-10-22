@@ -7,6 +7,15 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+if not exist "node_modules\pdfkit\package.json" (
+  echo PDF-Funktion wird eingerichtet ...
+  call npm ci --omit=dev
+  if errorlevel 1 (
+    echo Die Einrichtung ist fehlgeschlagen. Bitte Internetverbindung pruefen und erneut starten.
+    pause
+    exit /b 1
+  )
+)
 echo ConsentAuge startet unter http://127.0.0.1:4387
 echo Dieses Fenster geoeffnet lassen. Zum Beenden Strg+C druecken.
 node src\server.js

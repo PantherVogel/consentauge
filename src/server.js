@@ -10,6 +10,7 @@ const { createCompanyJobs } = require('./company-jobs');
 const { scanSite, browserPath } = require('./scanner');
 const { createRunManager } = require('./runs');
 const { csvCell } = require('./export');
+const { createAuditPdf } = require('./audit-pdf');
 const discovery = require('./discovery');
 
 const config = loadConfig();
@@ -122,6 +123,19 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, config.publicOrigin || `http://127.0.0.1:${config.port}`);
     if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, publicState());
     if (req.method === 'GET' && url.pathname === '/api/export') return exportData(res, url.searchParams.get('format'));
+    if (req.method === 'GET' && /^\/api\/sites\/[\da-f-]{36}\/audit\.pdf$/.test(url.pathname)) {
+      const siteId = url.pathname.split('/')[3];
+      const site = getState().sites.find(item => item.id === siteId);
+      if (!site) return json(res, 404, { error: 'Webseite nicht gefunden.' });
+      if (site.result?.status !== 'complete' || site.result.checks?.length !== 9) {
+        return json(res, 409, { error: 'Für diese Webseite liegt kein vollständiger Scan vor.' });
+      }
+      const pdf = await createAuditPdf(site);
+      const domain = new URL(site.url).hostname.replace(/^www\./, '').replace(/[^a-z0-9.-]/gi, '-').slice(0, 80);
+      res.writeHead(200, { ...RESPONSE_HEADERS, 'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename="consentauge-mini-audit-${domain}.pdf"`, 'Content-Length': pdf.length });
+      return res.end(pdf);
+    }
     if (req.method === 'GET' && /^\/api\/screenshots\/[\da-f-]+\.jpg$/.test(url.pathname)) return sendFile(res, path.join(screenshotDir, path.basename(url.pathname)));
     if (req.method === 'POST' && url.pathname.startsWith('/api/')) {
       const origin = req.headers.origin;

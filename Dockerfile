@@ -5,7 +5,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY --chown=node:node package.json README.md ./
+COPY --chown=node:node package.json package-lock.json README.md ./
+RUN npm ci --omit=dev --no-audit --no-fund
 COPY --chown=node:node public ./public
 COPY --chown=node:node src ./src
 RUN mkdir -p /data && chown node:node /data

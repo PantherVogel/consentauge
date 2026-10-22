@@ -7,5 +7,10 @@
     "start": "node src/server.js",
     "test": "node --test"
   },
-  "engines": { "node": ">=22" }
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "pdfkit": "^0.20.2"
+  }
 }

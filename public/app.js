@@ -153,7 +153,7 @@ function renderDetail(site) {
     ${result?.screenshot ? `<h3 class="detail-heading">Screenshot beim Laden</h3><img class="screenshot" src="/api/screenshots/${esc(result.screenshot)}" alt="Screenshot von ${esc(host(site.url))}">` : ''}
     ${result?.bannerText ? `<h3 class="detail-heading">Erkannter Banner-Text</h3><p class="drawer-note">${esc(result.bannerText)}</p>` : ''}
     <p class="drawer-note">Automatische technische Vorprüfung. Bei geschlossenen Shadow Roots, CMP-Frames und unbekannten Trackern ist eine manuelle Nachprüfung sinnvoll.</p>
-    <div class="detail-actions"><button class="button button-secondary" data-rescan="${esc(site.id)}">↻ Erneut prüfen</button><button class="button button-secondary" data-delete="${esc(site.id)}">Entfernen</button></div>`;
+    <div class="detail-actions">${result?.status === 'complete' && checks.length === 9 ? `<a class="button button-primary" href="/api/sites/${esc(site.id)}/audit.pdf" download>↓ Mini-Audit PDF</a>` : ''}<button class="button button-secondary" data-rescan="${esc(site.id)}">↻ Erneut prüfen</button><button class="button button-secondary" data-delete="${esc(site.id)}">Entfernen</button></div>`;
 }
 function openDrawer(id) { activeDetail = id; const site = state.sites.find(s => s.id === id); if (!site) return; renderDetail(site); $('#drawerBackdrop').classList.remove('hidden'); $('#detailDrawer').classList.add('open'); }
 function closeDrawer() { activeDetail = null; $('#drawerBackdrop').classList.add('hidden'); $('#detailDrawer').classList.remove('open'); }
