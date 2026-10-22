@@ -28,9 +28,40 @@ test('Google Publisher Tag Bibliotheken und Konfiguration sind keine Tracking-An
   assert.deepEqual(advertisingEndpoints(requests), []);
   const tracker = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.galeria.de/' },
     initialRequests: requests, legalViews: {}, interaction: false }).find(check => check.id === 'trackers');
-  assert.equal(tracker.status, 'unknown');
+  assert.equal(tracker.status, 'pass');
   assert.match(tracker.evidence, /Google Publisher Tag \(Ad Manager\) — Werbetechnik geladen/);
   assert.doesNotMatch(tracker.evidence, /Tracking-Anfrage/);
+});
+
+test('bekannte Analysedienste vor Zustimmung ergeben rot, auch wenn kein Event-Pfad erkannt wurde', () => {
+  const requests = [
+    'https://www.google-analytics.com/analytics.js',
+    'https://www.clarity.ms/tag/example',
+    'https://cdn.mouseflow.com/projects/example.js',
+    'https://app.usercentrics.eu/browser-ui/latest/bundle.js'
+  ];
+  assert.ok(requests.every(request => firedRequest(request) === null));
+  const tracker = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.schrack.at/' },
+    initialRequests: requests, legalViews: {}, interaction: false }).find(check => check.id === 'trackers');
+  assert.equal(tracker.status, 'fail');
+  assert.match(tracker.evidence, /Google Analytics — Analyse-\/Werbedienst kontaktiert/);
+  assert.match(tracker.evidence, /Microsoft Clarity — Analyse-\/Werbedienst kontaktiert/);
+  assert.match(tracker.evidence, /Mouseflow — Analysedienst kontaktiert/);
+  assert.match(tracker.evidence, /Usercentrics — Consent-Verwaltung/);
+  assert.doesNotMatch(tracker.evidence, /manuell prüfen/);
+});
+
+test('bekannte Schrack-Dienste werden mit Namen statt als unbekannt ausgewiesen', () => {
+  const hosts = ['data.my.permaleads.ch', 'cnstrc.com', 'poc-beacon.coveodemo.com', 'cdn-eu.algoliaradar.com',
+    'cxppeur1rdrect01sa02cdn.blob.core.windows.net', 'image.schrackcdn.com', 'mobile.events.data.microsoft.com',
+    'bzrcdn.openai.com'];
+  const tracker = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.schrack.at/' },
+    initialRequests: hosts.map(host => `https://${host}/resource`), legalViews: {}, interaction: false }).find(check => check.id === 'trackers');
+  assert.equal(tracker.status, 'fail');
+  for (const name of ['Permaleads', 'Constructor', 'Coveo', 'Algolia Radar', 'Microsoft Azure', 'Schrack-Medienserver', 'Microsoft-Telemetrie', 'OpenAI-CDN']) {
+    assert.match(tracker.evidence, new RegExp(name));
+  }
+  assert.doesNotMatch(tracker.evidence, /Unbekannter Dienst|manuell prüfen/);
 });
 
 test('Google-Werbeanfrage bleibt unklar, Conversion-Tracking ist ein auffälliger Befund', () => {
@@ -154,7 +185,7 @@ test('Drittanbieter-Ausgabe listet alle erkannten Dienste ohne Quelladressen', (
   assert.doesNotMatch(tracker.evidence, /https?:\/\/|\.com\//);
 });
 
-test('CMP und Tag-Manager werden vor Zustimmung namentlich ausgewiesen', () => {
+test('CMP und Tag-Manager werden ausgewiesen, aber ohne Tracking-Signal nicht rot bewertet', () => {
   const tracker = evaluateChecks({
     snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.bfi.wien/' },
     initialRequests: [
@@ -163,7 +194,7 @@ test('CMP und Tag-Manager werden vor Zustimmung namentlich ausgewiesen', () => {
       'https://www.googletagmanager.com/gtm.js?id=GTM-TEST'
     ], legalViews: {}, interaction: false
   }).find(check => check.id === 'trackers');
-  assert.equal(tracker.status, 'unknown');
+  assert.equal(tracker.status, 'pass');
   assert.match(tracker.evidence, /Cookiebot \(Usercentrics\) — Consent-Verwaltung/);
   assert.match(tracker.evidence, /Google Tag Manager — Tag-Manager geladen/);
   assert.equal((tracker.evidence.match(/Cookiebot \(Usercentrics\)/g) || []).length, 1);

@@ -97,6 +97,47 @@ test('Borlabs-Service-Tab und aufklappbare Cookie-Details werden erkannt', { ski
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 
+test('TCF-Anbieterliste und Zweckliste in getrennten Usercentrics-Ansichten werden erkannt', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
+  const page = `<!doctype html><html lang="de"><head><title>TCF-Listen</title><style>
+    body{font-family:Arial}.cmp{position:fixed;inset:12% 28%;background:#fff;padding:24px;box-shadow:0 0 0 100vmax #0008}
+    button,[role="tab"]{padding:12px;cursor:pointer}.uc-expandable-card{padding:10px;margin:8px}
+  </style></head><body><main>Testseite</main><div id="cmp-host"></div><script>
+    const root=document.querySelector('#cmp-host').attachShadow({mode:'open'});
+    root.innerHTML='<div class="cmp" role="dialog"><h2>Privatsphäre-Informationen</h2><p>Wir verwenden Cookies und bitten um Einwilligung.</p><button id="accept">Alle akzeptieren</button><button id="reject">Alle ablehnen</button><button id="open">Anbieterliste</button><div id="details" hidden><div id="uc-tabs-header" role="tablist"><div id="vendors-tab-button" role="tab" aria-selected="true">Anbieter</div><div id="purposes-tab-button" role="tab" aria-selected="false">Verarbeitungszwecke</div></div><div id="vendorsPanel"><div id="iab-vendor-1" class="uc-expandable-card"><div class="uc-card-title">Testanbieter A</div></div><div id="non-iab-vendor-2" class="uc-expandable-card"><div class="uc-card-title">Testanbieter B</div></div></div><div id="purposesPanel" hidden><div id="purpose-1" class="uc-expandable-card"><div class="uc-card-title">Zugriff auf Endgerät</div></div><div id="special-purpose-2" class="uc-expandable-card"><div class="uc-card-title">Sicherheit</div></div></div></div></div>';
+    if(localStorage.getItem('choice'))root.querySelector('.cmp').remove();
+    for(const id of ['accept','reject'])root.querySelector('#'+id)?.addEventListener('click',()=>{localStorage.setItem('choice',id);root.querySelector('.cmp').remove()});
+    root.querySelector('#open')?.addEventListener('click',()=>{root.querySelector('#details').hidden=false});
+    for(const [tab,panel,otherTab,otherPanel] of [['purposes-tab-button','purposesPanel','vendors-tab-button','vendorsPanel'],['vendors-tab-button','vendorsPanel','purposes-tab-button','purposesPanel']])root.querySelector('#'+tab)?.addEventListener('click',()=>{root.querySelector('#'+panel).hidden=false;root.querySelector('#'+otherPanel).hidden=true;root.querySelector('#'+tab).setAttribute('aria-selected','true');root.querySelector('#'+otherTab).setAttribute('aria-selected','false')});
+  </script></body></html>`;
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(page); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
+    const disclosure = result.checks.find(check => check.id === 'disclosure');
+    assert.equal(disclosure.status, 'pass', disclosure.evidence);
+    assert.match(disclosure.evidence, /Cookie-Zwecke mit 2 Einträgen.*Anbieter\/Services mit 2 Einträgen/);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('Usercentrics-Kategorien und Services in getrennten Registerkarten werden erkannt', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
+  const page = `<!doctype html><html lang="de"><head><title>Consent-Listen</title></head><body><main>Testseite</main><div id="cmp-host"></div><script>
+    const root=document.querySelector('#cmp-host').attachShadow({mode:'open'});
+    root.innerHTML='<div role="dialog"><h2>Privatsphäre-Einstellungen</h2><p>Wir verwenden Cookies und bitten um Einwilligung.</p><button id="accept">Alle akzeptieren</button><button id="reject">Ablehnen</button><button id="open">Einstellungen</button><div id="details" hidden><div id="uc-tab-list" role="tablist"><button role="tab" aria-controls="uc-panel-categories" aria-selected="true">Kategorien</button><button role="tab" aria-controls="uc-panel-services" aria-selected="false">Services</button></div><div id="uc-panel-categories" role="tabpanel"><div data-testid="uc-expandable-card"><div role="heading">Marketing</div></div><div data-testid="uc-expandable-card"><div role="heading">Statistik</div></div></div><div id="uc-panel-services" role="tabpanel" hidden><div data-testid="uc-expandable-card"><div role="heading">Google Analytics</div></div><div data-testid="uc-expandable-card"><div role="heading">Microsoft Clarity</div></div></div></div></div>';
+    if(localStorage.getItem('choice'))root.querySelector('[role="dialog"]').remove();
+    for(const id of ['accept','reject'])root.querySelector('#'+id)?.addEventListener('click',()=>{localStorage.setItem('choice',id);root.querySelector('[role="dialog"]').remove()});
+    root.querySelector('#open')?.addEventListener('click',()=>root.querySelector('#details').hidden=false);
+    for(const tab of root.querySelectorAll('[role="tab"]'))tab.addEventListener('click',()=>{for(const other of root.querySelectorAll('[role="tab"]')){const selected=other===tab;other.setAttribute('aria-selected',String(selected));root.querySelector('#'+other.getAttribute('aria-controls')).hidden=!selected}});
+  </script></body></html>`;
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(page); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
+    const disclosure = result.checks.find(check => check.id === 'disclosure');
+    assert.equal(disclosure.status, 'pass', disclosure.evidence);
+    assert.match(disclosure.evidence, /Cookie-Kategorien mit 2 Einträgen.*Services mit 2 Einträgen/);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
 test('Banner und Rechtstext-Links im Shadow-DOM werden erkannt', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
   const shadowHtml = `<!doctype html><html lang="de"><head><title>Shadow CMP</title><style>body{min-height:1200px}footer{margin-top:1000px}</style></head><body><header><a href="/impressum" style="display:none">Impressum</a></header><main>Inhalt</main><footer><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a></footer><aside id="usercentrics-cmp-ui"></aside><script>
 const root=document.querySelector('aside').attachShadow({mode:'open'});

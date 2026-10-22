@@ -289,6 +289,36 @@ const DISCLOSURE_SCRIPT = `(() => {
     return items;
   }
   const nodes = all(document);
+  const usercentricsTabList = nodes.find(el => el.id === 'uc-tab-list' && visible(el));
+  if (usercentricsTabList) {
+    const listCount = panelId => {
+      const panel = nodes.find(el => el.id === panelId && visible(el));
+      return panel ? new Set([...panel.querySelectorAll('[data-testid="uc-expandable-card"] [role="heading"]')]
+        .filter(visible).map(el => (el.innerText || '').trim()).filter(Boolean)).size : 0;
+    };
+    const serviceCount = listCount('uc-panel-services');
+    const cookieCount = listCount('uc-panel-categories');
+    const tab = controls => nodes.find(el => el.matches('[role="tab"]') && el.getAttribute('aria-controls') === controls && visible(el) && el.getAttribute('aria-selected') !== 'true');
+    const target = !serviceCount ? tab('uc-panel-services') : !cookieCount ? tab('uc-panel-categories') : null;
+    target?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const rect = target?.getBoundingClientRect();
+    return { serviceCount, cookieCount, serviceKind: 'Services', cookieKind: 'Cookie-Kategorien', panelFound: true,
+      target: rect ? { text: (target.innerText || '').trim().slice(0, 80), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } } : null };
+  }
+  const usercentricsTabs = nodes.find(el => el.id === 'uc-tabs-header' && visible(el));
+  if (usercentricsTabs) {
+    const listedNames = selector => new Set(nodes.filter(el => el.matches(selector) && visible(el))
+      .map(el => (el.querySelector('.uc-card-title,.list-item-header-title')?.innerText || '').trim())
+      .filter(Boolean)).size;
+    const serviceCount = listedNames('[id^="iab-vendor-"].uc-expandable-card,[id^="non-iab-vendor-"].uc-expandable-card');
+    const cookieCount = listedNames('[id^="purpose-"].uc-expandable-card,[id^="special-purpose-"].uc-expandable-card');
+    const target = !serviceCount ? nodes.find(el => el.id === 'vendors-tab-button' && visible(el) && el.getAttribute('aria-selected') !== 'true') :
+      !cookieCount ? nodes.find(el => el.id === 'purposes-tab-button' && visible(el) && el.getAttribute('aria-selected') !== 'true') : null;
+    target?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const rect = target?.getBoundingClientRect();
+    return { serviceCount, cookieCount, serviceKind: 'Anbieter/Services', cookieKind: 'Cookie-Zwecke', panelFound: true,
+      target: rect ? { text: (target.innerText || '').trim().slice(0, 80), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } } : null };
+  }
   const cookiebot = nodes.find(el => el.id === 'CybotCookiebotDialog' && visible(el));
   if (cookiebot) {
     const categories = all(cookiebot).filter(el => el.matches('.CybotCookiebotDialogDetailBodyContentCookieContainerButton') && visible(el));
@@ -488,10 +518,22 @@ function thirdPartyHosts(requests, pageUrl) {
 
 function externalService(host) {
   if (hostMatches(host, 'cookiebot.com')) return { name: 'Cookiebot (Usercentrics)', type: 'Consent-Verwaltung', uncertain: false };
-  if (hostMatches(host, 'googletagmanager.com')) return { name: 'Google Tag Manager', type: 'Tag-Manager geladen', uncertain: true };
-  if (host === 'securepubads.g.doubleclick.net') return { name: 'Google Publisher Tag (Ad Manager)', type: 'Werbetechnik geladen; noch kein Werbeaufruf belegt', uncertain: true };
+  if (hostMatches(host, 'usercentrics.eu') || hostMatches(host, 'usercentrics.com')) return { name: 'Usercentrics', type: 'Consent-Verwaltung', uncertain: false };
+  if (hostMatches(host, 'googletagmanager.com')) return { name: 'Google Tag Manager', type: 'Tag-Manager geladen; kein Tracking-Event belegt', uncertain: false };
+  if (host === 'securepubads.g.doubleclick.net') return { name: 'Google Publisher Tag (Ad Manager)', type: 'Werbetechnik geladen; noch kein Werbeaufruf belegt', uncertain: false };
+  if (hostMatches(host, 'youtube-nocookie.com') || hostMatches(host, 'youtube.com')) return { name: 'YouTube', type: 'Videoverbindung', uncertain: false };
+  if (hostMatches(host, 'static.cloudflareinsights.com')) return { name: 'Cloudflare Web Analytics', type: 'Analysedienst kontaktiert', violation: true, uncertain: false };
+  if (hostMatches(host, 'mouseflow.com')) return { name: 'Mouseflow', type: 'Analysedienst kontaktiert', violation: true, uncertain: false };
+  if (hostMatches(host, 'permaleads.ch')) return { name: 'Permaleads', type: 'Lead-Analyse kontaktiert', violation: true, uncertain: false };
+  if (hostMatches(host, 'coveodemo.com')) return { name: 'Coveo', type: 'Analyse-/Suchdienst kontaktiert', violation: true, uncertain: false };
+  if (hostMatches(host, 'cnstrc.com')) return { name: 'Constructor', type: 'Produktsuche geladen', uncertain: false };
+  if (hostMatches(host, 'algoliaradar.com')) return { name: 'Algolia Radar', type: 'Suchdienst geladen', uncertain: false };
+  if (hostMatches(host, 'blob.core.windows.net')) return { name: 'Microsoft Azure', type: 'Medien-/Dateispeicher', uncertain: false };
+  if (hostMatches(host, 'schrackcdn.com') || hostMatches(host, 'schrack.com')) return { name: 'Schrack-Medienserver', type: 'Medien geladen', uncertain: false };
+  if (hostMatches(host, 'bzrcdn.openai.com')) return { name: 'OpenAI-CDN', type: 'externer Dienst geladen', uncertain: false };
+  if (hostMatches(host, 'mobile.events.data.microsoft.com')) return { name: 'Microsoft-Telemetrie', type: 'Plattformverbindung', uncertain: false };
   const known = PROVIDERS.find(provider => provider.domains.some(domain => hostMatches(host, domain)));
-  if (known) return { name: known.name, type: 'externe Verbindung', uncertain: true };
+  if (known) return { name: known.name, type: 'Analyse-/Werbedienst kontaktiert', violation: true, uncertain: false };
   return { name: `Unbekannter Dienst (${host})`, type: 'externe Verbindung', uncertain: true };
 }
 
@@ -663,9 +705,10 @@ function evaluateChecks({ snapshot, initialRequests, settings, settingsOpenedVia
   }
   const trackingEvidence = observedServices.size ? `Vor Zustimmung erkannte Dienste:\n${[...observedServices].map(([name, type]) => `• ${name} — ${type}`).join('\n')}${scriptLoads.length ? '\nEin Skriptabruf belegt für sich allein keinen gesendeten Tracking-Event.' : ''}` : '';
   const uncertainHosts = otherHosts.filter(host => externalService(host).uncertain);
+  const knownExposures = otherHosts.filter(host => externalService(host).violation);
   const unknownHosts = otherHosts.filter(host => externalService(host).name.startsWith('Unbekannter Dienst'));
   const externalEvidence = unknownHosts.length ? `${unknownHosts.length} weitere externe Verbindung${unknownHosts.length === 1 ? '' : 'en'} ohne eindeutige Dienstzuordnung; Art und Zweck müssen geprüft werden.` : '';
-  checks.push(check('trackers', 'Drittanbieter vor Zustimmung', cmpUnobserved ? 'unknown' : tracking.length || scriptLoads.length ? 'fail' : adRequests.length || uncertainHosts.length ? 'unknown' : 'pass',
+  checks.push(check('trackers', 'Drittanbieter vor Zustimmung', cmpUnobserved ? 'unknown' : tracking.length || scriptLoads.length || knownExposures.length ? 'fail' : adRequests.length || uncertainHosts.length ? 'unknown' : 'pass',
     cmpUnobserved ? `CMP im Test-Browser nicht sichtbar; ${trackingEvidence || 'keine externen Dienste erfasst'}. Verhalten mit sichtbarem Banner manuell prüfen.` : [trackingEvidence, externalEvidence].filter(Boolean).join('\n') || 'Keine externen Hosts oder bekannten Tracking-Anfragen im Beobachtungsfenster erkannt.'));
   checks.push(check('banner', 'Consent-Banner vorhanden', snapshot.banner ? 'pass' : cmpUnobserved ? 'unknown' : 'fail', snapshot.banner ? `Sichtbares Banner${snapshot.triggeredByScroll ? ' nach Scrollen' : ''}: ${snapshot.element.tag.toLowerCase()}${snapshot.element.id ? `#${snapshot.element.id}` : ''}.` : cmpUnobserved ? 'CMP-Code erkannt, aber kein sichtbares Banner im Test-Browser; manuell prüfen.' : 'Kein sichtbares Consent-Banner erkannt.'));
   let buttonsStatus = 'unknown', buttonsEvidence = 'Interaktive Prüfung deaktiviert.';
