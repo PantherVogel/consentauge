@@ -11,7 +11,7 @@ const ids = ['trackers', 'banner', 'buttons', 'parity', 'disclosure', 'legalLink
 const completeSite = {
   id: '4b49bec0-95c5-49b5-a530-fbb996bfa36b', url: 'https://beispiel.at/startseite', name: 'Beispiel GmbH', status: 'complete',
   result: { status: 'complete', checkedAt: '2026-10-22T10:30:00Z', checks: ids.map((id, index) => ({
-    id, label: `Kriterium ${index + 1}`, status: index === 2 ? 'fail' : index === 4 ? 'unknown' : 'pass',
+    id, label: `Kriterium ${index + 1}`, status: index === 2 ? 'fail' : index === 3 ? 'notice' : index === 4 ? 'unknown' : 'pass',
     evidence: index === 0 ? `Vor Zustimmung beobachtet: ${'Google Analytics, Meta Pixel, '.repeat(55)}` : `Beobachtung ${index + 1}: Ähnlichkeit und Größe geprüft.`
   })) }
 };

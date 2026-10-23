@@ -40,8 +40,9 @@ function resultCells(site) {
   return CRITERIA.map(id => {
     const check = site.result?.checks?.find(c => c.id === id);
     const status = check?.status || 'unknown';
-    const symbol = status === 'pass' ? '✓' : status === 'fail' ? '×' : '·';
-    return `<td class="criterion-cell"><span class="result-dot ${status}" title="${esc(check?.label || id)}: ${esc(check?.evidence || 'Noch nicht geprüft')}">${symbol}</span></td>`;
+    const symbol = status === 'pass' ? '✓' : status === 'fail' ? '×' : status === 'notice' ? '!' : '·';
+    const label = status === 'notice' ? 'Gestaltungshinweis' : status === 'pass' ? 'Erfüllt' : status === 'fail' ? 'Nicht erfüllt' : 'Unklar';
+    return `<td class="criterion-cell"><span class="result-dot ${status}" title="${esc(check?.label || id)}: ${label}. ${esc(check?.evidence || 'Noch nicht geprüft')}" aria-label="${esc(check?.label || id)}: ${label}">${symbol}</span></td>`;
   }).join('');
 }
 function currentFilters() { return { industry: $('#industryFilter').value, size: $('#sizeFilter').value, revenue: $('#revenueFilter').value }; }
@@ -90,7 +91,7 @@ function renderOverview() {
   $('#navSiteCount').textContent = state.sites.length;
   $('#lastRunLabel').textContent = state.runs[0] ? `Letzter Scan: ${shortDate(state.runs[0].startedAt)}` : 'Noch kein Scan durchgeführt';
   const recent = checked.slice().sort((a,b) => (b.result?.checkedAt || '').localeCompare(a.result?.checkedAt || '')).slice(0, 4);
-  $('#recentSites').innerHTML = recent.length ? recent.map(s => { const pass = s.result?.checks?.filter(c => c.status === 'pass').length || 0; const fail = s.result?.checks?.some(c => c.status === 'fail'); const unknown = s.result?.checks?.filter(c => c.status === 'unknown').length || 0; return `<div class="recent-item" data-detail="${esc(s.id)}"><div class="site-avatar">${esc(host(s.url).charAt(0).toUpperCase())}</div><div class="recent-text"><strong>${esc(s.name || host(s.url))}</strong><span>${esc(host(s.url))} · ${shortDate(s.result?.checkedAt)}</span></div><div class="recent-score ${fail ? 'bad' : unknown ? 'unknown' : 'good'}">${unknown === 9 ? '9 unklar' : `${pass}/9 erfüllt${unknown ? ` · ${unknown} unklar` : ''}`}</div></div>`; }).join('') : '<div class="recent-empty"><span>—</span>Noch keine Ergebnisse. Starte deinen ersten Scan.</div>';
+  $('#recentSites').innerHTML = recent.length ? recent.map(s => { const pass = s.result?.checks?.filter(c => c.status === 'pass').length || 0; const fail = s.result?.checks?.some(c => c.status === 'fail'); const notice = s.result?.checks?.filter(c => c.status === 'notice').length || 0; const unknown = s.result?.checks?.filter(c => c.status === 'unknown').length || 0; return `<div class="recent-item" data-detail="${esc(s.id)}"><div class="site-avatar">${esc(host(s.url).charAt(0).toUpperCase())}</div><div class="recent-text"><strong>${esc(s.name || host(s.url))}</strong><span>${esc(host(s.url))} · ${shortDate(s.result?.checkedAt)}</span></div><div class="recent-score ${fail ? 'bad' : notice ? 'notice' : unknown ? 'unknown' : 'good'}">${unknown === 9 ? '9 unklar' : `${pass}/9 erfüllt${notice ? ` · ${notice} Hinweis${notice === 1 ? '' : 'e'}` : ''}${unknown ? ` · ${unknown} unklar` : ''}`}</div></div>`; }).join('') : '<div class="recent-empty"><span>—</span>Noch keine Ergebnisse. Starte deinen ersten Scan.</div>';
   const running = state.running;
   $('#progressCard').classList.toggle('hidden', !running);
   if (running) { $('#progressText').textContent = `${running.completed} / ${running.total} · ${host(running.current) || 'Vorbereitung'}`; $('#progressFill').style.width = `${running.total ? running.completed / running.total * 100 : 0}%`; }
@@ -145,11 +146,12 @@ function renderDetail(site) {
   const checks = result?.checks || [];
   const passed = checks.filter(c => c.status === 'pass').length;
   const failed = checks.filter(c => c.status === 'fail').length;
+  const notices = checks.filter(c => c.status === 'notice').length;
   const unknown = checks.filter(c => c.status === 'unknown').length;
   $('#detailBody').innerHTML = `<a class="detail-url" href="${esc(site.url)}" target="_blank" rel="noopener noreferrer">${esc(site.url)} ↗</a>
     <div class="detail-meta"><div><span>BRANCHE</span><strong>${esc(site.industry || 'Unbekannt')}</strong></div><div><span>MITARBEITER</span><strong>${esc(site.size || 'Unbekannt')}</strong></div><div><span>UMSATZ</span><strong>${esc(site.revenue || 'Unbekannt')}</strong></div><div><span>QUELLE</span><strong>${esc(site.source || 'Import')}</strong></div></div>
     ${['error','blocked'].includes(result?.status) ? `<div class="inline-notice error" style="margin:16px 0">${esc(result.error)}</div>` : ''}
-    ${checks.length ? `<div class="detail-score"><div class="score-circle ${failed ? 'bad' : unknown ? 'unknown' : ''}">${unknown === checks.length ? '?' : `${passed}/9`}</div><div><strong>${passed} erfüllt · ${failed} auffällig · ${unknown} unklar</strong><span>Geprüft am ${shortDate(result.checkedAt)}</span></div></div><h3 class="detail-heading">Kriterien im Detail</h3>${checks.map(c => `<div class="check-row"><div class="check-icon ${esc(c.status)}">${c.status === 'pass' ? '✓' : c.status === 'fail' ? '×' : '·'}</div><div><strong>${esc(c.label)}</strong><p>${esc(c.evidence)}</p></div></div>`).join('')}` : '<p class="drawer-note">Diese Webseite wurde noch nicht erfolgreich geprüft.</p>'}
+    ${checks.length ? `<div class="detail-score"><div class="score-circle ${failed ? 'bad' : notices ? 'notice' : unknown ? 'unknown' : ''}">${unknown === checks.length ? '?' : `${passed}/9`}</div><div><strong>${passed} erfüllt · ${failed} auffällig · ${notices} Gestaltungshinweis${notices === 1 ? '' : 'e'} · ${unknown} unklar</strong><span>Geprüft am ${shortDate(result.checkedAt)}</span></div></div><h3 class="detail-heading">Kriterien im Detail</h3>${checks.map(c => `<div class="check-row"><div class="check-icon ${esc(c.status)}">${c.status === 'pass' ? '✓' : c.status === 'fail' ? '×' : c.status === 'notice' ? '!' : '·'}</div><div><strong>${esc(c.label)}</strong>${c.status === 'notice' ? '<span class="check-status notice">Gestaltungshinweis</span>' : ''}<p>${esc(c.evidence)}</p></div></div>`).join('')}` : '<p class="drawer-note">Diese Webseite wurde noch nicht erfolgreich geprüft.</p>'}
     ${result?.screenshot ? `<h3 class="detail-heading">Screenshot beim Laden</h3><img class="screenshot" src="/api/screenshots/${esc(result.screenshot)}" alt="Screenshot von ${esc(host(site.url))}">` : ''}
     ${result?.bannerText ? `<h3 class="detail-heading">Erkannter Banner-Text</h3><p class="drawer-note">${esc(result.bannerText)}</p>` : ''}
     <p class="drawer-note">Automatische technische Vorprüfung. Bei geschlossenen Shadow Roots, CMP-Frames und unbekannten Trackern ist eine manuelle Nachprüfung sinnvoll.</p>

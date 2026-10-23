@@ -33,6 +33,65 @@ test('lokaler Browser-Scan prüft Interaktion und Rechtstexte', { skip: !browser
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 
+test('Designvergleich verwendet die großen Entscheidungsbuttons statt gleichnamiger Textlinks', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 45000 }, async () => {
+  const page = `<!doctype html><html lang="de"><head><title>Button-Auswahl</title><style>
+    .cookie-banner{position:fixed;inset:15% 25%;background:#f3f3f3;padding:24px}
+    .choice{display:block;width:100%;height:48px;margin-top:12px;border:0;font-size:16px;color:#fff}
+    #accept{background:#244ca7}#reject{background:#b0b0b0}
+  </style></head><body><div class="cookie-banner" role="dialog"><h2>Cookie-Einwilligung</h2><p>Bitte entscheiden Sie über die Cookies.</p>
+    <a href="#accept">Alle akzeptieren</a> <a href="#reject">Alle ablehnen</a>
+    <button class="choice" id="accept">Alle akzeptieren</button><button class="choice" id="reject">Alle ablehnen</button>
+  </div></body></html>`;
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(page); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: false });
+    const parity = result.checks.find(check => check.id === 'parity');
+    assert.equal(parity.status, 'fail', parity.evidence);
+    assert.match(parity.evidence, /100 % Fläche/);
+    assert.match(parity.evidence, /schlechter lesbar/);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('Settings zeigt Kategorien und Services; Manage Cookies öffnet CMP trotz schließbarer Leiste', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
+  const page = `<!doctype html><html lang="en"><head><title>Custom Consent Manager</title><style>
+    body{height:3000px;margin:0;font:14px Arial}footer{position:absolute;top:2930px;left:25px}
+    #cookie-banner{position:fixed;top:20%;left:30%;width:40%;padding:20px;background:#fff;box-shadow:0 0 0 100vmax #0008;z-index:20}
+    #cookie-banner button{padding:12px;margin:4px}#manager{display:none;position:fixed;inset:15% 28%;padding:20px;background:#fff;z-index:25}
+    #manager button{padding:10px}.optional{display:none}#overlay{display:none;position:fixed;bottom:0;left:0;right:0;height:220px;background:#eee;z-index:10}
+    #sticky-close{position:absolute;right:15px;top:15px;width:40px;height:40px}
+  </style></head><body><main><h1>Example</h1></main>
+    <footer><a href="/impressum">Legal Details</a> <button id="manage">Manage Cookies</button></footer>
+    <div id="cookie-banner" role="dialog"><h2>Cookie Consent</h2><p>We use cookies and ask for your choice.</p>
+      <a href="/datenschutz">Data Privacy Policy</a><button id="accept">OK</button><button id="reject">Only necessary cookies</button><button id="settings">Settings</button></div>
+    <div id="manager" class="wt-consent-manager"><h2>Cookie Settings</h2>
+      <button id="required-tab" class="consent-type-button active">Required</button><button id="analytics-tab" class="consent-type-button">Analytics</button>
+      <div id="required"><label><input type="checkbox" name="wt-consent-party-0" disabled> Example Service</label></div>
+      <div class="optional" id="analytics"><label><input type="checkbox" name="wt-check-all-1"> Activate all</label>
+        <label><input type="checkbox" name="wt-consent-party-1"> Google Analytics</label></div><button>Save settings</button></div>
+    <div id="overlay"><p>A language hint covers the footer.</p><button id="sticky-close" aria-label="Close">×</button></div><script>
+      const banner=document.querySelector('#cookie-banner'),manager=document.querySelector('#manager'),overlay=document.querySelector('#overlay');
+      function update(){const chosen=!!localStorage.getItem('choice');banner.style.display=chosen?'none':'block';manager.style.display='none';overlay.style.display=chosen?'block':'none'}
+      document.querySelector('#accept').onclick=()=>{localStorage.setItem('choice','accept');update()};
+      document.querySelector('#reject').onclick=()=>{localStorage.setItem('choice','reject');update()};
+      document.querySelector('#settings').onclick=()=>manager.style.display='block';
+      document.querySelector('#analytics-tab').onclick=()=>{document.querySelector('#required-tab').classList.remove('active');document.querySelector('#analytics-tab').classList.add('active');document.querySelector('#required').style.display='none';document.querySelector('#analytics').style.display='block'};
+      document.querySelector('#sticky-close').onclick=()=>overlay.style.display='none';
+      document.querySelector('#manage').onclick=()=>{overlay.style.display='none';banner.style.display='block'};update();
+    </script></body></html>`;
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(page); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
+    const checks = Object.fromEntries(result.checks.map(check => [check.id, check]));
+    assert.equal(checks.buttons.status, 'pass', checks.buttons.evidence);
+    assert.equal(checks.disclosure.status, 'pass', checks.disclosure.evidence);
+    assert.equal(checks.granularity.status, 'pass', checks.granularity.evidence);
+    assert.equal(checks.withdrawal.status, 'pass', checks.withdrawal.evidence);
+    assert.match(checks.legalLinks.evidence, /Impressum fehlt oder nicht anklickbar; Datenschutz anklickbar/);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
 test('eine Navigation mit Datenschutz- und Tracking-Text ist kein Cookie-Banner', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 45000 }, async () => {
   const navigationHtml = `<!doctype html><html lang="de"><head><title>Normale Navigation</title><style>header{position:sticky;top:0;background:white}header button{padding:18px}body{min-height:1300px}</style></head><body><header id="site-header"><button>Kompetenzen</button><button>Leistungen</button><a href="/datenschutz">Datenschutz</a><p>Conversion Tracking und Marketing Intelligence sind unsere Leistungen.</p></header><main><h1>Startseite</h1></main></body></html>`;
   const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(navigationHtml); });

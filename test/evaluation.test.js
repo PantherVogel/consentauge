@@ -131,11 +131,31 @@ test('neun Kriterien trennen Auffälligkeit und manuelle Nachprüfung', () => {
   const status = Object.fromEntries(checks.map(c => [c.id, c.status]));
   assert.equal(status.trackers, 'fail');
   assert.equal(status.buttons, 'pass');
-  assert.equal(status.parity, 'fail');
-  assert.match(checks.find(c => c.id === 'parity').evidence, /deutlich stärker farbig hervorgehoben/);
+  assert.equal(status.parity, 'notice');
+  assert.match(checks.find(c => c.id === 'parity').evidence, /optisch stärker hervorgehoben/);
   assert.equal(status.legalLinks, 'fail');
   assert.equal(status.legalViews, 'unknown');
   assert.equal(status.granularity, 'pass');
+});
+
+test('Button-Farben allein sind kein Fehler; klar schlechtere Lesbarkeit oder Größe bleiben rot', () => {
+  const button = { rect: { width: 150, height: 40 }, fontSize: 14, opacity: 1,
+    background: 'rgb(22, 45, 115)', color: 'rgb(255, 255, 255)' };
+  const parity = reject => evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' },
+    accept: button, reject: { ...button, ...reject } }, initialRequests: [], legalViews: {}, interaction: false })
+    .find(check => check.id === 'parity');
+  assert.equal(parity({ background: 'rgb(255, 255, 255)', color: 'rgb(20, 30, 40)' }).status, 'notice');
+  assert.equal(parity({ background: 'rgb(15, 70, 95)' }).status, 'pass');
+  assert.equal(parity({ background: 'rgb(255, 255, 255)', color: 'rgb(245, 245, 245)' }).status, 'fail');
+  assert.match(parity({ background: 'rgb(255, 255, 255)', color: 'rgb(245, 245, 245)' }).evidence, /deutlich schlechter lesbar/);
+  assert.equal(parity({ rect: { width: 70, height: 35 } }).status, 'fail');
+});
+
+test('Fehlender Widerrufslink nach dem Akzeptieren ist nicht erfüllt', () => {
+  const checks = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' } }, initialRequests: [],
+    legalViews: {}, accept: { worked: null, reason: 'Banner verschwindet; Speicherung nicht verifizierbar.' },
+    withdrawal: { worked: false, evidence: 'Kein Widerrufslink oder Sticky-Button gefunden.' }, interaction: true });
+  assert.equal(checks.find(check => check.id === 'withdrawal').status, 'fail');
 });
 
 test('Footer-Links zählen nicht als Banner-Links; vorhandene CMP-Listen hängen nicht von beobachteten Requests ab', () => {

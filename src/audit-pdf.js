@@ -6,6 +6,7 @@ const COLORS = {
   ink: '#17282D', muted: '#586970', line: '#DCE4E4', paper: '#F7F9F8',
   dark: '#14262C', accent: '#C7E879', white: '#FFFFFF', evidence: '#F2F6F5',
   pass: '#17805B', passBg: '#E6F4EC', fail: '#C24540', failBg: '#FBEDEB',
+  notice: '#936100', noticeBg: '#FFF1CB',
   unknown: '#596970', unknownBg: '#E9EEF0'
 };
 const CRITERIA = [
@@ -65,6 +66,7 @@ function drawSummary(doc, site, checks) {
   const counts = {
     pass: checks.filter(check => check.status === 'pass').length,
     fail: checks.filter(check => check.status === 'fail').length,
+    notice: checks.filter(check => check.status === 'notice').length,
     unknown: checks.filter(check => check.status === 'unknown').length
   };
   doc.font('Helvetica-Bold').fontSize(7.5).fillColor(COLORS.muted).text('GEPRÜFTE WEBSEITE', PAGE.left, 126);
@@ -76,14 +78,15 @@ function drawSummary(doc, site, checks) {
   const cards = [
     ['ERFÜLLT', counts.pass, COLORS.pass, COLORS.passBg],
     ['AUFFÄLLIG', counts.fail, COLORS.fail, COLORS.failBg],
+    ['HINWEIS', counts.notice, COLORS.notice, COLORS.noticeBg],
     ['UNKLAR', counts.unknown, COLORS.unknown, COLORS.unknownBg]
   ];
-  const gap = 10, cardWidth = (WIDTH - gap * 2) / 3;
+  const gap = 8, cardWidth = (WIDTH - gap * 3) / 4;
   cards.forEach(([label, count, color, background], index) => {
     const x = PAGE.left + index * (cardWidth + gap);
     doc.roundedRect(x, 167, cardWidth, 58, 5).fill(background);
-    doc.font('Helvetica-Bold').fontSize(24).fillColor(color).text(String(count).padStart(2, '0'), x + 14, 177);
-    doc.font('Helvetica-Bold').fontSize(8).fillColor(color).text(label, x + 64, 192);
+    doc.font('Helvetica-Bold').fontSize(22).fillColor(color).text(String(count).padStart(2, '0'), x + 11, 179);
+    doc.font('Helvetica-Bold').fontSize(7).fillColor(color).text(label, x + 53, 193);
   });
   doc.font('Helvetica-Bold').fontSize(11).fillColor(COLORS.ink).text('Die neun Prüfkriterien', PAGE.left, 242);
   doc.font('Helvetica').fontSize(8.2).fillColor(COLORS.muted)
@@ -99,7 +102,7 @@ function drawContinuation(doc) {
 }
 
 function drawCheck(doc, check, index, y) {
-  const status = ['pass', 'fail'].includes(check.status) ? check.status : 'unknown';
+  const status = ['pass', 'fail', 'notice'].includes(check.status) ? check.status : 'unknown';
   const label = printable(check.label || CRITERIA[index][1], 150);
   const explanation = CRITERIA[index][2];
   const evidence = printable(check.evidence || 'Keine Beobachtung dokumentiert.') || 'Keine Beobachtung dokumentiert.';
@@ -125,7 +128,7 @@ function drawCheck(doc, check, index, y) {
   doc.font('Helvetica-Bold').fontSize(9.5).fillColor(COLORS.ink)
     .text(label, detailX, y + 12, { width: 354, lineGap: 1 });
   const color = COLORS[status], bg = COLORS[`${status}Bg`];
-  const tag = { pass: 'ERFÜLLT', fail: 'AUFFÄLLIG', unknown: 'UNKLAR' }[status];
+  const tag = { pass: 'ERFÜLLT', fail: 'AUFFÄLLIG', notice: 'HINWEIS', unknown: 'UNKLAR' }[status];
   doc.roundedRect(466, y + 10, 74, 18, 3).fill(bg);
   doc.font('Helvetica-Bold').fontSize(7.1).fillColor(color)
     .text(tag, 466, y + 15, { width: 74, align: 'center', lineBreak: false });
