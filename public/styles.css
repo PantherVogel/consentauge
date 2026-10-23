@@ -85,6 +85,8 @@ a { color: inherit; text-decoration: none; }
 .button-primary:hover:not(:disabled) { background: #ffab8e; }
 .button-secondary { border-color: var(--line); background: transparent; color: var(--ink); }
 .button-secondary:hover:not(:disabled) { border-color: var(--accent); background: #25363c; }
+.button-danger { background: var(--red); color: #1d1718; }
+.button-danger:hover:not(:disabled) { background: #ff958d; }
 .button-small { min-height: 34px; padding: 7px 12px; font-size: 10px; }
 .button-white { background: var(--accent); color: #172126; }
 .button-white:hover:not(:disabled) { background: #ffab8e; }
@@ -239,6 +241,8 @@ tbody tr:hover { background: #223238; }
 .results-panel th:nth-child(n+5):nth-child(-n+13) { min-width: 51px; text-align: center; font-size: 8px; }
 .results-panel th:nth-child(2) { min-width: 190px; }
 .table-footer { display: flex; justify-content: space-between; align-items: center; padding: 12px 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10px; }
+.table-footer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 18px; }
+.table-footer-actions .text-button:disabled { opacity: .4; cursor: not-allowed; text-decoration: none; }
 .empty-state { padding: 43px 20px 50px; text-align: center; }
 .empty-illustration { display: grid; place-items: center; width: 54px; height: 54px; margin: auto; border: 1px solid var(--line); color: var(--accent); font: 32px "Cascadia Mono", Consolas, monospace; }
 .empty-state h3 { margin: 15px 0 5px; font: 700 21px "Segoe UI Variable", "Segoe UI", Arial, sans-serif; }
@@ -290,6 +294,14 @@ tbody tr:hover { background: #223238; }
 .company-suggestion:hover:not(:disabled) { background: #21424a; }
 .company-suggestion:disabled { opacity: .45; cursor: default; }
 .company-job-note { margin: 15px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.company-list-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 17px; margin-top: 17px; padding-top: 15px; border-top: 1px solid var(--line); }
+.company-list-note { margin: 9px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.action-dialog { width: min(420px, calc(100vw - 36px)); padding: 25px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); box-shadow: 0 30px 80px #0009; }
+.action-dialog::backdrop { background: #061014d9; }
+.action-dialog-kicker { color: var(--red); font: 700 9px "Cascadia Mono", Consolas, monospace; letter-spacing: .1em; }
+.action-dialog h2 { margin: 12px 0 8px; font: 700 22px/1.2 "Segoe UI Variable", "Segoe UI", Arial, sans-serif; }
+.action-dialog p { color: var(--ink-soft); font-size: 12px; line-height: 1.6; }
+.action-dialog-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 24px; }
 .info-strip { display: flex; gap: 10px; margin-top: 14px; padding: 13px 15px; border: 1px solid var(--line); background: #19292f; color: var(--ink-soft); }
 .info-strip span { color: var(--accent); font: 19px "Cascadia Mono", Consolas, monospace; }
 .info-strip p { margin: 0; font-size: 11px; line-height: 1.6; }

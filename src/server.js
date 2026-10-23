@@ -150,7 +150,15 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/api/company-import') {
         const companies = parseCompanyInput(data);
         if (!companies.length) throw new Error('Keine Unternehmensnamen gefunden.');
-        const job = companyJobs.start(companies);
+        if (data.replaceJobId) {
+          const previous = state.companyJobs.find(job => job.id === data.replaceJobId);
+          if (!previous || !previous.finishedAt) throw new Error('Abgeschlossene Unternehmensliste zum Ersetzen nicht gefunden.');
+        }
+        const job = companyJobs.start(companies, data.filename || 'Direkte Eingabe');
+        if (data.replaceJobId) {
+          state.companyJobs = state.companyJobs.filter(item => item.id !== data.replaceJobId);
+          save();
+        }
         return json(res, 202, { id: job.id, total: job.total });
       }
       if (url.pathname === '/api/company-import/retry') {
@@ -164,6 +172,13 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/api/company-import/stop') {
         return json(res, 200, { stopping: companyJobs.stop() });
       }
+      if (url.pathname === '/api/company-import/delete') {
+        if (runs.progress() || companyJobs.isRunning()) throw new Error('Während eines Scans oder Firmenimports kann die Liste nicht gelöscht werden.');
+        const previous = state.companyJobs.find(job => job.id === data.id);
+        if (!previous || !previous.finishedAt) return json(res, 404, { error: 'Abgeschlossene Unternehmensliste nicht gefunden.' });
+        state.companyJobs = state.companyJobs.filter(job => job.id !== data.id);
+        save(); return json(res, 200, { deleted: 1 });
+      }
       if (url.pathname === '/api/exclusions') {
         const rule = String(data.rule || '').trim().toLowerCase().replace(/^https?:\/\//, '');
         if (!rule || rule.length > 300) throw new Error('Ungültige Negativlisten-Regel.');
@@ -176,9 +191,15 @@ const server = http.createServer(async (req, res) => {
       }
       if (url.pathname === '/api/sites/delete') {
         if (runs.progress() || companyJobs.isRunning()) throw new Error('Während eines Scans oder Firmenimports können keine Seiten gelöscht werden.');
-        state.sites.filter(x => x.id === data.id).forEach(removeScreenshot);
-        state.sites = state.sites.filter(x => x.id !== data.id);
-        save(); return json(res, 200, publicState());
+        const ids = Array.isArray(data.ids) ? data.ids : [data.id];
+        if (!ids.length || ids.some(item => typeof item !== 'string') || ids.length > 5000) throw new Error('Bitte gültige Webseiten auswählen.');
+        const toDelete = new Set(ids);
+        const matched = state.sites.filter(site => toDelete.has(site.id));
+        if (!matched.length) return json(res, 404, { error: 'Ausgewählte Webseiten nicht gefunden.' });
+        matched.forEach(removeScreenshot);
+        state.sites = state.sites.filter(site => !toDelete.has(site.id));
+        for (const job of state.companyJobs) job.siteIds = (job.siteIds || []).filter(siteId => !toDelete.has(siteId));
+        save(); return json(res, 200, { deleted: matched.length });
       }
       if (url.pathname === '/api/discover') {
         if (companyJobs.isRunning()) throw new Error('Bitte den laufenden Firmenimport abwarten.');

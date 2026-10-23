@@ -88,10 +88,11 @@ function createCompanyJobs({ getState, save, id, resolveCompany, addSites, isExc
     return job;
   }
 
-  function start(companies) {
+  function start(companies, sourceName = 'Direkte Eingabe') {
     if (active || runs.progress()) throw new Error('Bitte den laufenden Such- oder Scanvorgang abwarten.');
     if (!Array.isArray(companies) || !companies.length || companies.length > 100) throw new Error('Bitte 1 bis 100 Unternehmen angeben.');
     const job = { id: id(), startedAt: new Date().toISOString(), finishedAt: null,
+      sourceName: String(sourceName).slice(0, 120),
       status: 'resolving', companies, total: companies.length, completed: 0, current: '',
       results: [], siteIds: [], scanRunId: null, stopRequested: false };
     const state = getState();
