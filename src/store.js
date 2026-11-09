@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { loadConfig } = require('./config');
+const { restoreCompanyLinks } = require('./company-links');
 
 const config = loadConfig();
 const dataDir = config.dataDir;
@@ -44,7 +45,7 @@ function save() {
   catch { throw lastError; }
 }
 
-let interrupted = false;
+let interrupted = restoreCompanyLinks(state);
 for (const site of state.sites) {
   if (site.status === 'scanning') { site.status = site.result?.status === 'complete' ? 'complete' : 'pending'; interrupted = true; }
 }

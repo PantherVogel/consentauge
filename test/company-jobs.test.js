@@ -28,7 +28,7 @@ test('Firmenliste scannt nur eindeutige und nicht ausgeschlossene Webseiten', as
       state.sites.push({ id: `site-${++nextId}`, ...item }); return { added: 1 }; },
     isExcluded: (url, rules) => rules.some(rule => url.includes(rule.rule)), runs });
   const job = jobs.start([
-    { name: 'Neu', url: 'https://neu.de' }, { name: 'Alt', url: 'https://www.alt.de' },
+    { name: 'Neu', url: 'https://neu.de' }, { name: 'Alt Tochter', url: 'https://www.alt.de' },
     { name: 'Gesperrt', url: 'https://gesperrt.de' }, { name: 'Unklar' }
   ]);
   await waitUntil(() => !!job.finishedAt);
@@ -36,4 +36,6 @@ test('Firmenliste scannt nur eindeutige und nicht ausgeschlossene Webseiten', as
   assert.deepEqual(scanned, ['https://alt.de', 'https://neu.de']);
   assert.equal(state.sites.length, 2);
   assert.deepEqual(job.results.map(item => item.status), ['matched', 'existing', 'excluded', 'unresolved']);
+  assert.deepEqual(state.sites.find(site => site.id === 'existing').companyNames, ['Alt Tochter']);
+  assert.deepEqual(state.sites.find(site => site.url === 'https://neu.de').companyNames, ['Neu']);
 });

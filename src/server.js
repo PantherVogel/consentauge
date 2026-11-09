@@ -11,6 +11,7 @@ const { scanSite, browserPath } = require('./scanner');
 const { createRunManager } = require('./runs');
 const { csvCell } = require('./export');
 const { createAuditPdf } = require('./audit-pdf');
+const { associateCompanyName } = require('./company-links');
 const discovery = require('./discovery');
 
 const config = loadConfig();
@@ -110,7 +111,7 @@ function exportData(res, format) {
   }
   const ids = ['trackers', 'banner', 'buttons', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal'];
   const header = ['URL', 'Unternehmen', 'Branche', 'Unternehmensgröße', 'Umsatz', 'Status', 'Geprüft am', 'Erfüllt (von 9)', ...ids];
-  const rows = sites.map(s => [s.url, s.name, s.industry, s.size, s.revenue, s.status, s.result?.checkedAt, s.result?.checks?.filter(c => c.status === 'pass').length || 0, ...ids.map(k => s.result?.checks?.find(c => c.id === k)?.status || '')]);
+  const rows = sites.map(s => [s.url, s.companyNames?.join(', ') || s.name, s.industry, s.size, s.revenue, s.status, s.result?.checkedAt, s.result?.checks?.filter(c => c.status === 'pass').length || 0, ...ids.map(k => s.result?.checks?.find(c => c.id === k)?.status || '')]);
   res.writeHead(200, { ...RESPONSE_HEADERS, 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="consentauge-ergebnisse.csv"' });
   res.end('\uFEFF' + [header, ...rows].map(row => row.map(csvCell).join(';')).join('\r\n'));
 }
@@ -213,12 +214,13 @@ const server = http.createServer(async (req, res) => {
         });
         let added = false;
         if (!site) {
-          addSites([{ url: confirmedUrl, name: company.name, industry: company.industry,
+          addSites([{ url: confirmedUrl, name: company.name, companyNames: [company.name], industry: company.industry,
             size: '', revenue: '', source: 'Manuell bestätigt' }]);
           site = state.sites.find(item => item.url === confirmedUrl);
           added = true;
         }
         if (!site) throw new Error('Webseite konnte nicht übernommen werden.');
+        associateCompanyName(site, company.name);
         if (!job.siteIds.includes(site.id)) job.siteIds.push(site.id);
         job.results[index] = { name: company.name, status: added ? 'matched' : 'existing', url: site.url,
           source: 'Manuell bestätigt', confirmedAt: new Date().toISOString() };

@@ -52,7 +52,7 @@ function filteredSites() {
   const status = $('#statusFilter').value;
   const filters = currentFilters();
   return state.sites.filter(site => {
-    if (query && !`${site.url} ${site.name} ${site.industry}`.toLowerCase().includes(query)) return false;
+    if (query && !`${site.url} ${site.name} ${(site.companyNames || []).join(' ')} ${site.industry}`.toLowerCase().includes(query)) return false;
     if (status && siteStatus(site) !== status) return false;
     if (filters.industry && !site.industry.toLowerCase().includes(filters.industry.toLowerCase())) return false;
     if (filters.size && !site.size.toLowerCase().includes(filters.size.toLowerCase())) return false;
@@ -83,7 +83,8 @@ function renderTable() {
   $('#sitesTable').innerHTML = sites.map(site => {
     const status = siteStatus(site);
     const name = site.name || host(site.url);
-    return `<tr><td class="select-cell"><input type="checkbox" data-select="${esc(site.id)}" ${selected.has(site.id) ? 'checked' : ''} aria-label="${esc(name)} auswählen"></td><td><div class="site-cell"><div class="site-avatar">${esc(host(site.url).charAt(0).toUpperCase())}</div><div class="site-main"><strong>${esc(name)}</strong><span>${esc(host(site.url))}</span></div></div></td><td class="industry-cell" title="${esc(site.industry || 'Unbekannt')}">${esc(site.industry || 'Unbekannt')}</td><td><span class="status-pill ${status}">${statusLabel(status)}</span></td>${resultCells(site)}<td>${shortDate(site.result?.checkedAt)}</td><td><div class="row-actions"><button class="icon-button" data-detail="${esc(site.id)}" title="Details ansehen">›</button><button class="icon-button" data-delete="${esc(site.id)}" title="Entfernen" style="font-size:15px">×</button></div></td></tr>`;
+    const subtitle = [host(site.url), ...(site.companyNames || [])].join(' · ');
+    return `<tr><td class="select-cell"><input type="checkbox" data-select="${esc(site.id)}" ${selected.has(site.id) ? 'checked' : ''} aria-label="${esc(name)} auswählen"></td><td><div class="site-cell"><div class="site-avatar">${esc(host(site.url).charAt(0).toUpperCase())}</div><div class="site-main"><strong>${esc(name)}</strong><span title="${esc(subtitle)}">${esc(subtitle)}</span></div></div></td><td class="industry-cell" title="${esc(site.industry || 'Unbekannt')}">${esc(site.industry || 'Unbekannt')}</td><td><span class="status-pill ${status}">${statusLabel(status)}</span></td>${resultCells(site)}<td>${shortDate(site.result?.checkedAt)}</td><td><div class="row-actions"><button class="icon-button" data-detail="${esc(site.id)}" title="Details ansehen">›</button><button class="icon-button" data-delete="${esc(site.id)}" title="Entfernen" style="font-size:15px">×</button></div></td></tr>`;
   }).join('');
 }
 function renderOverview() {
@@ -162,6 +163,7 @@ function renderDetail(site) {
   const notices = checks.filter(c => c.status === 'notice').length;
   const unknown = checks.filter(c => c.status === 'unknown').length;
   $('#detailBody').innerHTML = `<a class="detail-url" href="${esc(site.url)}" target="_blank" rel="noopener noreferrer">${esc(site.url)} ↗</a>
+    ${(site.companyNames || []).length ? `<div class="company-link-list"><span>ZUGEORDNETE UNTERNEHMEN</span><strong>${esc(site.companyNames.join(' · '))}</strong></div>` : ''}
     <div class="detail-meta"><div><span>BRANCHE</span><strong>${esc(site.industry || 'Unbekannt')}</strong></div><div><span>MITARBEITER</span><strong>${esc(site.size || 'Unbekannt')}</strong></div><div><span>UMSATZ</span><strong>${esc(site.revenue || 'Unbekannt')}</strong></div><div><span>QUELLE</span><strong>${esc(site.source || 'Import')}</strong></div></div>
     ${['error','blocked'].includes(result?.status) ? `<div class="inline-notice error" style="margin:16px 0">${esc(result.error)}</div>` : ''}
     ${checks.length ? `<div class="detail-score"><div class="score-circle ${failed ? 'bad' : notices ? 'notice' : unknown ? 'unknown' : ''}">${unknown === checks.length ? '?' : `${passed}/9`}</div><div><strong>${passed} erfüllt · ${failed} auffällig · ${notices} Gestaltungshinweis${notices === 1 ? '' : 'e'} · ${unknown} unklar</strong><span>Geprüft am ${shortDate(result.checkedAt)}</span></div></div><h3 class="detail-heading">Kriterien im Detail</h3>${checks.map(c => `<div class="check-row"><div class="check-icon ${esc(c.status)}">${c.status === 'pass' ? '✓' : c.status === 'fail' ? '×' : c.status === 'notice' ? '!' : '·'}</div><div><strong>${esc(c.label)}</strong>${c.status === 'notice' ? '<span class="check-status notice">Gestaltungshinweis</span>' : ''}<p>${esc(c.evidence)}</p></div></div>`).join('')}` : '<p class="drawer-note">Diese Webseite wurde noch nicht erfolgreich geprüft.</p>'}

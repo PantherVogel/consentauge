@@ -70,6 +70,7 @@ test('Markierte Webseiten löschen und Unternehmensliste entfernen oder ersetzen
     assert.equal(confirmed.status, 200);
     state = await read();
     assert.equal(state.sites.find(site => site.url === 'https://confirmed.example/kontakt')?.name, 'Alt');
+    assert.deepEqual(state.sites.find(site => site.url === 'https://confirmed.example/kontakt')?.companyNames, ['Alt']);
     assert.equal(state.companyJobs[0].results[0].status, 'matched');
 
     const invalidReplacement = await post('/api/company-import', { replaceJobId: 'missing-list', text: 'Neue Firma' });

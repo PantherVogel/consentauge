@@ -1,3 +1,5 @@
+const { associateCompanyName } = require('./company-links');
+
 function createCompanyJobs({ getState, save, id, resolveCompany, addSites, isExcluded, runs, logger = console }) {
   let active = null;
   let shuttingDown = false;
@@ -33,9 +35,10 @@ function createCompanyJobs({ getState, save, id, resolveCompany, addSites, isExc
             job.results.push({ name: company.name, status: 'excluded', url: outcome.url });
           } else {
             const existing = getState().sites.find(item => sameHomepage(item.url, outcome.url));
-            const added = existing ? { added: 0 } : addSites([{ url: outcome.url, name: company.name, industry: company.industry,
+            const added = existing ? { added: 0 } : addSites([{ url: outcome.url, name: company.name, companyNames: [company.name], industry: company.industry,
               size: '', revenue: '', source: outcome.source || 'Unternehmensliste' }]);
             const site = existing || getState().sites.find(item => item.url === outcome.url);
+            if (site) associateCompanyName(site, company.name);
             if (site && !job.siteIds.includes(site.id)) job.siteIds.push(site.id);
             job.results.push({ name: company.name, status: added.added ? 'matched' : 'existing',
               url: outcome.url, source: outcome.source || '' });

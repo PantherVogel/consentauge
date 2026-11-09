@@ -22,15 +22,18 @@ const PROVIDERS = [
   { name: 'Snapchat', domains: ['snapchat.com'], labels: /snapchat/i }
 ];
 
-function browserPath() {
+function browserPaths() {
   const choices = [process.env.CMP_BROWSER_PATH,
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
     'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    '/usr/bin/microsoft-edge', '/usr/bin/chromium', '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/microsoft-edge',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
-  return choices.find(p => p && fs.existsSync(p));
+  return [...new Set(choices.filter(p => p && fs.existsSync(p)))];
 }
+
+function browserPath() { return browserPaths()[0]; }
 
 class CDP {
   constructor(url) {
@@ -72,9 +75,7 @@ class CDP {
   close() { this.ws.close(); }
 }
 
-async function launch(signal) {
-  const executable = browserPath();
-  if (!executable) throw new Error('Kein Edge oder Chrome gefunden. Browserpfad über CMP_BROWSER_PATH setzen.');
+async function launchWithExecutable(executable, signal) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'consentauge-'));
   const headed = process.platform === 'win32' && process.env.CMP_BROWSER_HEADLESS !== '1';
   const child = spawn(executable, [
@@ -147,6 +148,21 @@ async function launch(signal) {
     await cleanup();
     throw error;
   }
+}
+
+async function launch(signal) {
+  const choices = browserPaths();
+  if (!choices.length) throw new Error('Kein Edge oder Chrome gefunden. Browserpfad über CMP_BROWSER_PATH setzen.');
+  const failures = [];
+  for (const executable of choices) {
+    if (signal?.aborted) throw new Error('Scan abgebrochen.');
+    try { return await launchWithExecutable(executable, signal); }
+    catch (error) {
+      if (signal?.aborted) throw error;
+      failures.push(`${path.basename(executable)}: ${error.message}`);
+    }
+  }
+  throw new Error(`Kein Prüf-Browser konnte gestartet werden. ${failures.join(' | ')}`);
 }
 
 const INSPECT_SCRIPT = `(() => {
@@ -658,7 +674,11 @@ async function inspectAfterPageInteraction(cdp, signal) {
   const scrollable = await evaluate(cdp, 'document.documentElement.scrollHeight > innerHeight + 150');
   if (scrollable) {
     for (let step = 0; step < 3; step++) {
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 900, y: 600, deltaX: 0, deltaY: 550 });
+      try { await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 900, y: 600, deltaX: 0, deltaY: 550 }, 6000); }
+      catch (error) {
+        if (/Input\.dispatchMouseEvent: Zeitüberschreitung/.test(error.message)) return { ...snapshot, scrollInteractionFailed: true };
+        throw error;
+      }
       await delay(950, undefined, { signal });
       snapshot = await inspect(cdp);
       if (snapshot.banner) {
@@ -706,7 +726,9 @@ async function reopenConsent(cdp, signal) {
     control = await evaluate(cdp, WITHDRAW_SCRIPT) || control;
   }
   const priorSettings = await evaluate(cdp, SETTINGS_SCRIPT);
-  if (!control.clickable || !await clickRect(cdp, control.rect)) return { worked: false, evidence: `„${control.text}“ ist nicht frei anklickbar.` };
+  if (!control.clickable) return { worked: null, evidence: `„${control.text}“ ist im Test-Browser nicht frei anklickbar.` };
+  const clicked = await clickRect(cdp, control.rect);
+  if (clicked !== true) return { worked: null, evidence: `„${control.text}“ konnte im Test-Browser nicht geöffnet werden.` };
   await delay(650, undefined, { signal });
   const reopened = await inspect(cdp);
   const openedSettings = await evaluate(cdp, SETTINGS_SCRIPT);
@@ -717,9 +739,14 @@ async function clickRect(cdp, rect) {
   if (!rect) return false;
   const x = Math.round(rect.x + rect.width / 2), y = Math.round(rect.y + rect.height / 2);
   if (x < 0 || y < 0 || x > 1440 || y > 900) return false;
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
-  return true;
+  try {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 }, 6000);
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 }, 6000);
+    return true;
+  } catch (error) {
+    if (/Input\.dispatchMouseEvent: Zeitüberschreitung/.test(error.message)) return null;
+    throw error;
+  }
 }
 async function navigate(cdp, url, signal, wait = 1600) {
   if (cdp.security) cdp.security.blockedNavigation = null;
@@ -741,7 +768,8 @@ async function actionTest(cdp, url, key, signal) {
   const button = before[key];
   if (!button) return { worked: before.banner ? false : null, reason: before.banner ? `Schaltfläche „${key === 'accept' ? 'Akzeptieren' : 'Ablehnen'}“ fehlt.` : 'CMP-Banner in dieser Testsitzung nicht geladen.' };
   const stateBefore = await consentState(cdp, url);
-  if (!await clickRect(cdp, button.rect)) return { worked: null, reason: 'Schaltfläche liegt außerhalb des sichtbaren Bereichs.' };
+  const clicked = await clickRect(cdp, button.rect);
+  if (clicked !== true) return { worked: null, reason: clicked === null ? 'Klickversuch überschritt das Zeitlimit; Funktion nicht verifiziert.' : 'Schaltfläche liegt außerhalb des sichtbaren Bereichs.' };
   await delay(1100, undefined, { signal });
   const after = await inspect(cdp);
   const dismissed = !after.banner;
@@ -762,7 +790,7 @@ function evaluateChecks({ snapshot, initialRequests, settings, settingsOpenedVia
   const scriptLoads = trackingScriptLoads(initialRequests);
   const adRequests = advertisingEndpoints(initialRequests);
   const externalHosts = thirdPartyHosts(initialRequests, snapshot.finalUrl);
-  const cmpUnobserved = !snapshot.banner && (snapshot.cmpHint || snapshot.frameHint);
+  const cmpUnobserved = !snapshot.banner && (snapshot.cmpHint || snapshot.frameHint || snapshot.scrollInteractionFailed);
   const checks = [];
   const observedServices = new Map();
   for (const item of tracking) observedServices.set(item.provider, 'Tracking-Anfrage');
@@ -779,8 +807,8 @@ function evaluateChecks({ snapshot, initialRequests, settings, settingsOpenedVia
   const unknownHosts = otherHosts.filter(host => externalService(host).name.startsWith('Unbekannter Dienst'));
   const externalEvidence = unknownHosts.length ? `${unknownHosts.length} weitere externe Verbindung${unknownHosts.length === 1 ? '' : 'en'} ohne eindeutige Dienstzuordnung; Art und Zweck müssen geprüft werden.` : '';
   checks.push(check('trackers', 'Drittanbieter vor Zustimmung', cmpUnobserved ? 'unknown' : tracking.length || scriptLoads.length || knownExposures.length ? 'fail' : adRequests.length || uncertainHosts.length ? 'unknown' : 'pass',
-    cmpUnobserved ? `CMP im Test-Browser nicht sichtbar; ${trackingEvidence || 'keine externen Dienste erfasst'}. Verhalten mit sichtbarem Banner manuell prüfen.` : [trackingEvidence, externalEvidence].filter(Boolean).join('\n') || 'Keine externen Hosts oder bekannten Tracking-Anfragen im Beobachtungsfenster erkannt.'));
-  checks.push(check('banner', 'Consent-Banner vorhanden', snapshot.banner ? 'pass' : cmpUnobserved ? 'unknown' : 'fail', snapshot.banner ? `Sichtbares Banner${snapshot.triggeredByScroll ? ' nach Scrollen' : ''}: ${snapshot.element.tag.toLowerCase()}${snapshot.element.id ? `#${snapshot.element.id}` : ''}.` : cmpUnobserved ? 'CMP-Code erkannt, aber kein sichtbares Banner im Test-Browser; manuell prüfen.' : 'Kein sichtbares Consent-Banner erkannt.'));
+    cmpUnobserved ? `${snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit' : 'CMP im Test-Browser nicht sichtbar'}; ${trackingEvidence || 'keine externen Dienste erfasst'}. Verhalten mit sichtbarem Banner manuell prüfen.` : [trackingEvidence, externalEvidence].filter(Boolean).join('\n') || 'Keine externen Hosts oder bekannten Tracking-Anfragen im Beobachtungsfenster erkannt.'));
+  checks.push(check('banner', 'Consent-Banner vorhanden', snapshot.banner ? 'pass' : cmpUnobserved ? 'unknown' : 'fail', snapshot.banner ? `Sichtbares Banner${snapshot.triggeredByScroll ? ' nach Scrollen' : ''}: ${snapshot.element.tag.toLowerCase()}${snapshot.element.id ? `#${snapshot.element.id}` : ''}.` : snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit; ein später erscheinendes Banner konnte nicht beurteilt werden.' : cmpUnobserved ? 'CMP-Code erkannt, aber kein sichtbares Banner im Test-Browser; manuell prüfen.' : 'Kein sichtbares Consent-Banner erkannt.'));
   let buttonsStatus = 'unknown', buttonsEvidence = 'Interaktive Prüfung deaktiviert.';
   if (!snapshot.banner || !snapshot.accept || !snapshot.reject) {
     buttonsStatus = cmpUnobserved ? 'unknown' : 'fail';
@@ -917,29 +945,32 @@ async function scanSite(url, { interaction = true, signal } = {}) {
       if (beforeAccept.accept) {
         const stateBefore = await consentState(cdp, url);
         phase = 'accepted';
-        await clickRect(cdp, beforeAccept.accept.rect);
-        await delay(1400, undefined, { signal });
-        const after = await inspect(cdp);
-        if (after.banner) accept = { worked: false, reason: 'Banner bleibt nach Klick sichtbar.' };
+        const acceptClicked = await clickRect(cdp, beforeAccept.accept.rect);
+        if (acceptClicked !== true) accept = { worked: null, reason: acceptClicked === null ? 'Klickversuch überschritt das Zeitlimit; Funktion nicht verifiziert.' : 'Schaltfläche liegt außerhalb des sichtbaren Bereichs.' };
         else {
-          const stateAfter = await consentState(cdp, url);
-          try { cookies = (await cdp.send('Network.getAllCookies')).cookies || []; } catch {}
-          stage = 'Widerruf direkt nach Zustimmung prüfen';
-          const immediateWithdrawal = await reopenConsent(cdp, signal);
-          withdrawal = immediateWithdrawal;
-          await navigate(cdp, url, signal, 2800);
-          try {
-            const reloadedCookies = (await cdp.send('Network.getAllCookies')).cookies || [];
-            cookies = [...new Map([...cookies, ...reloadedCookies].map(cookie => [`${cookie.domain}|${cookie.path}|${cookie.name}`, cookie])).values()];
-          } catch {}
-          const reloaded = await inspect(cdp);
-          if (reloaded.banner) accept = { worked: false, reason: 'Banner erscheint nach dem Neuladen erneut.' };
+          await delay(1400, undefined, { signal });
+          const after = await inspect(cdp);
+          if (after.banner) accept = { worked: false, reason: 'Banner bleibt nach Klick sichtbar.' };
           else {
-            const stateReloaded = await consentState(cdp, url);
-            const stored = persistedConsent(stateBefore, stateAfter, stateReloaded);
-            stage = 'Widerruf prüfen';
-            withdrawal = immediateWithdrawal.worked ? immediateWithdrawal : await reopenConsent(cdp, signal);
-            accept = { worked: stored || withdrawal.worked ? true : null, reason: stored ? 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.' : withdrawal.worked ? 'Banner verschwindet; der Sticky-Button öffnet die CMP nach dem Neuladen.' : 'Banner verschwindet, aber die Speicherung war nicht verifizierbar.' };
+            const stateAfter = await consentState(cdp, url);
+            try { cookies = (await cdp.send('Network.getAllCookies')).cookies || []; } catch {}
+            stage = 'Widerruf direkt nach Zustimmung prüfen';
+            const immediateWithdrawal = await reopenConsent(cdp, signal);
+            withdrawal = immediateWithdrawal;
+            await navigate(cdp, url, signal, 2800);
+            try {
+              const reloadedCookies = (await cdp.send('Network.getAllCookies')).cookies || [];
+              cookies = [...new Map([...cookies, ...reloadedCookies].map(cookie => [`${cookie.domain}|${cookie.path}|${cookie.name}`, cookie])).values()];
+            } catch {}
+            const reloaded = await inspect(cdp);
+            if (reloaded.banner) accept = { worked: false, reason: 'Banner erscheint nach dem Neuladen erneut.' };
+            else {
+              const stateReloaded = await consentState(cdp, url);
+              const stored = persistedConsent(stateBefore, stateAfter, stateReloaded);
+              stage = 'Widerruf prüfen';
+              withdrawal = immediateWithdrawal.worked ? immediateWithdrawal : await reopenConsent(cdp, signal);
+              accept = { worked: stored || withdrawal.worked ? true : null, reason: stored ? 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.' : withdrawal.worked ? 'Banner verschwindet; der Sticky-Button öffnet die CMP nach dem Neuladen.' : 'Banner verschwindet, aber die Speicherung war nicht verifizierbar.' };
+            }
           }
         }
         phase = 'other';
