@@ -284,15 +284,23 @@ tbody tr:hover { background: #223238; }
 .company-stats { display: flex; flex-wrap: wrap; gap: 15px; margin: 14px 0 2px; color: var(--ink-soft); font-size: 10px; }
 .company-stats b { color: var(--ink); font: 700 14px "Cascadia Mono", Consolas, monospace; }
 .company-unresolved { margin-top: 20px; border-top: 1px solid var(--line); }
+.company-unresolved-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .company-unresolved h4 { margin: 17px 0 8px; font-size: 12px; }
 .company-unresolved-row { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line-light); }
 .company-unresolved-row strong, .company-unresolved-row small { display: block; }
 .company-unresolved-row strong { font-size: 11px; }
 .company-unresolved-row small { margin-top: 4px; color: var(--muted); font-size: 10px; line-height: 1.5; }
-.company-suggestions { display: flex; align-items: flex-start; flex-wrap: wrap; justify-content: flex-end; gap: 5px; max-width: 55%; }
+.company-unresolved-main { flex: 1; min-width: 180px; }
+.company-search-link { display: inline-block; margin-top: 7px; color: var(--accent); font-size: 10px; text-decoration: underline; text-underline-offset: 2px; }
+.company-suggestions { display: flex; align-items: stretch; flex-wrap: wrap; justify-content: flex-end; gap: 7px; max-width: 62%; }
+.company-suggestion-card { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; min-width: 145px; padding: 8px; border: 1px solid var(--line); background: #182a30; }
+.company-suggestion-card a { color: var(--accent); font-size: 11px; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+.company-suggestion-card small { margin: 0; }
 .company-suggestion { padding: 6px 8px; border: 1px solid var(--accent); background: transparent; color: var(--accent); font-size: 10px; cursor: pointer; }
 .company-suggestion:hover:not(:disabled) { background: #21424a; }
 .company-suggestion:disabled { opacity: .45; cursor: default; }
+.company-manual { display: flex; flex-wrap: wrap; gap: 5px; width: 100%; justify-content: flex-end; }
+.company-manual input { flex: 1; min-width: 170px; padding: 6px 8px; border: 1px solid var(--line); background: #0f1b20; color: var(--ink); font-size: 10px; }
 .company-job-note { margin: 15px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
 .company-list-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 17px; margin-top: 17px; padding-top: 15px; border-top: 1px solid var(--line); }
 .company-list-note { margin: 9px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }

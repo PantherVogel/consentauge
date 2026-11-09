@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { resolveCompany, wikidataCandidates, osmCandidates } = require('../src/company-resolver');
+const { resolveCompany, wikidataCandidates, osmCandidates, freeSearchResults } = require('../src/company-resolver');
 
 const response = data => ({ ok: true, json: async () => data });
 
@@ -115,5 +115,21 @@ test('Wikidata-Sperre verhindert weitere Anfragen nach HTTP 429', async () => {
     await assert.rejects(wikidataCandidates({ name: 'Firma A' }), /begrenzt/);
     await assert.rejects(wikidataCandidates({ name: 'Firma B' }), /begrenzt/);
     assert.equal(calls, 1);
+  } finally { global.fetch = previous; }
+});
+
+test('freie Websuche liefert nur manuell zu bestätigende Firmenvorschläge', async () => {
+  const previous = global.fetch;
+  const company = { name: 'Simplicity Networks GmbH' };
+  const html = `<a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.simplicity.ag%2Fkontakt%2F&amp;rut=test" class='result-link'>Kontakt - Simplicity Networks</a>
+    <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.linkedin.com%2Fcompany%2Fsimplicity&amp;rut=test" class='result-link'>Simplicity Networks | LinkedIn</a>`;
+  assert.deepEqual(freeSearchResults(html, company).map(item => item.url), ['https://www.simplicity.ag']);
+  global.fetch = async url => String(url).includes('lite.duckduckgo.com')
+    ? { ok: true, text: async () => html }
+    : String(url).includes('nominatim.openstreetmap.org') ? response([]) : response({ search: [] });
+  try {
+    const result = await resolveCompany(company, { braveKey: '', lookupCache: {} });
+    assert.equal(result.status, 'unresolved');
+    assert.equal(result.suggestions[0].url, 'https://www.simplicity.ag');
   } finally { global.fetch = previous; }
 });

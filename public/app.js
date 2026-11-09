@@ -7,6 +7,7 @@ let selected = new Set();
 let activeDetail = null;
 let busy = false;
 let companyBusy = false;
+let suggestionsBusy = false;
 let toastTimer;
 
 function esc(value) { return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
@@ -109,11 +110,12 @@ function renderCompanyJob() {
   const job = state.companyJobs?.[0];
   const panel = $('#companyJob');
   panel.classList.toggle('hidden', !job);
-  $('#startCompanyImport').disabled = companyBusy || !!state.running || ['resolving', 'scanning'].includes(job?.status);
+  $('#startCompanyImport').disabled = companyBusy || suggestionsBusy || !!state.running || ['resolving', 'scanning'].includes(job?.status);
   if (!job) return;
   const active = ['resolving', 'scanning'].includes(job.status);
   const matched = job.siteIds?.length || 0;
-  const unresolved = job.results?.filter(item => item.status === 'unresolved') || [];
+  const unresolved = job.results?.flatMap((item, index) => item.status === 'unresolved' ? [{ ...item, index }] : []) || [];
+  const withoutSuggestions = unresolved.filter(item => !item.suggestions?.length).length;
   const excluded = job.results?.filter(item => item.status === 'excluded').length || 0;
   const status = { resolving: 'Webseiten werden gesucht', scanning: 'Cookie-Banner werden geprüft', complete: 'Abgeschlossen', stopped: 'Gestoppt', interrupted: 'Unterbrochen', error: 'Fehler' }[job.status] || job.status;
   const progress = job.status === 'scanning' && state.running?.id === job.scanRunId
@@ -121,13 +123,19 @@ function renderCompanyJob() {
     : `${job.completed} von ${job.total} Unternehmen bearbeitet`;
   const percent = job.status === 'scanning' ? (state.running?.total ? state.running.completed / state.running.total * 100 : 100)
     : job.total ? job.completed / job.total * 100 : 0;
-  panel.innerHTML = `<div class="company-job-head"><div><span class="company-job-kicker">LETZTER FIRMENIMPORT</span><strong>${esc(job.sourceName || 'Unternehmensliste')}</strong><small>${esc(status)} · ${esc(progress)}${job.current ? ` · ${esc(job.current)}` : ''}</small></div>${active ? '<button class="text-button danger" id="stopCompanyImport">Stoppen</button>' : unresolved.length ? `<button class="text-button" id="retryCompanyImport" ${companyBusy ? 'disabled' : ''}>Offene erneut suchen →</button>` : ''}</div>
+  panel.innerHTML = `<div class="company-job-head"><div><span class="company-job-kicker">LETZTER FIRMENIMPORT</span><strong>${esc(job.sourceName || 'Unternehmensliste')}</strong><small>${esc(status)} · ${esc(progress)}${job.current ? ` · ${esc(job.current)}` : ''}</small></div>${active ? '<button class="text-button danger" id="stopCompanyImport">Stoppen</button>' : unresolved.length ? `<button class="text-button" id="retryCompanyImport" ${companyBusy || suggestionsBusy ? 'disabled' : ''}>Offene erneut suchen →</button>` : ''}</div>
     <div class="company-progress"><div style="width:${Math.min(100, Math.max(0, percent))}%"></div></div>
     <div class="company-stats"><span><b>${matched}</b> Webseiten gefunden</span><span><b>${unresolved.length}</b> offen</span><span><b>${excluded}</b> ausgeschlossen</span></div>
     ${job.error ? `<div class="inline-notice error">${esc(job.error)}</div>` : ''}
-    ${unresolved.length ? `<div class="company-unresolved"><h4>Diese Unternehmen bitte prüfen</h4>${unresolved.map(item => `<div class="company-unresolved-row"><div><strong>${esc(item.name)}</strong><small>${esc(item.reason)}</small></div>${item.suggestions?.length ? `<div class="company-suggestions">${item.suggestions.map(candidate => `<button class="company-suggestion" data-company-url="${esc(candidate.url)}" data-company-name="${esc(item.name)}" ${active ? 'disabled' : ''} title="${esc(candidate.source)}: ${esc(candidate.label)}">${esc(host(candidate.url))} ↗</button>`).join('')}</div>` : ''}</div>`).join('')}</div>` : ''}
-    <p class="company-job-note">Vorschläge werden erst nach einem Klick übernommen und geprüft. Alternativ kannst du eine URL oben direkt hinzufügen.</p>
+    ${unresolved.length ? `<div class="company-unresolved"><div class="company-unresolved-head"><h4>Diese Unternehmen bitte prüfen</h4>${!active && withoutSuggestions ? `<button class="text-button" id="findCompanySuggestions" ${suggestionsBusy ? 'disabled' : ''}>${suggestionsBusy ? 'Suche läuft …' : `Vorschläge für ${withoutSuggestions} suchen →`}</button>` : ''}</div>${unresolved.map(item => renderUnresolvedCompany(item, active)).join('')}</div>` : ''}
+    <p class="company-job-note">Öffne einen Vorschlag zuerst zur Kontrolle. Erst „Bestätigen &amp; prüfen“ übernimmt die Webseite und startet den Scan. Falls kein Vorschlag passt, kannst du eine URL selbst eingeben.</p>
     ${active ? '' : `<div class="company-list-actions"><button class="button button-secondary button-small" id="replaceCompanyList" ${companyBusy ? 'disabled' : ''}>Liste neu hochladen</button><button class="text-button danger" id="deleteCompanyList" ${companyBusy ? 'disabled' : ''}>Liste löschen</button></div><p class="company-list-note">Beim Neu-Hochladen wird diese Liste ersetzt und ein neuer Scan gestartet. Beim Löschen der Liste bleiben bereits erstellte Prüfergebnisse erhalten.</p>`}`;
+}
+function renderUnresolvedCompany(item, active) {
+  const disabled = active || companyBusy || suggestionsBusy ? 'disabled' : '';
+  const suggestions = (item.suggestions || []).map(candidate => `<div class="company-suggestion-card"><a href="${esc(candidate.url)}" target="_blank" rel="noopener noreferrer">${esc(host(candidate.url))} ↗</a><small>${esc(candidate.label || 'Mögliche Webseite')}</small><small>${esc(candidate.source || 'Unbestätigter Vorschlag')} · bitte prüfen</small><button class="company-suggestion" data-company-confirm="${item.index}" data-company-url="${esc(candidate.url)}" ${disabled}>Bestätigen &amp; prüfen</button></div>`).join('');
+  const searchUrl = `https://duckduckgo.com/?q=${encodeURIComponent(`${item.name} offizielle Webseite`)}`;
+  return `<div class="company-unresolved-row"><div class="company-unresolved-main"><strong>${esc(item.name)}</strong><small>${esc(item.reason)}</small><a class="company-search-link" href="${esc(searchUrl)}" target="_blank" rel="noopener noreferrer">Im Web suchen ↗</a></div><div class="company-suggestions">${suggestions}<div class="company-manual"><input type="url" data-company-url-input="${item.index}" placeholder="https://webseite-des-unternehmens.de" aria-label="Webseite für ${esc(item.name)} eingeben"><button class="company-suggestion" data-company-manual="${item.index}" ${disabled}>URL bestätigen &amp; prüfen</button></div></div></div>`;
 }
 function renderExclusions() {
   $('#exclusionCount').textContent = state.exclusions.length;
@@ -181,7 +189,7 @@ async function importFile(file) {
   reader.readAsDataURL(file);
 }
 async function startCompanyImport(data, endpoint = '/api/company-import') {
-  if (companyBusy) return;
+  if (companyBusy || suggestionsBusy) return;
   companyBusy = true;
   $('#startCompanyImport').disabled = true;
   try {
@@ -192,6 +200,31 @@ async function startCompanyImport(data, endpoint = '/api/company-import') {
     toast(`${result.total} Unternehmen übernommen. Die Webseiten werden jetzt gesucht und geprüft.`);
   } catch (error) { toast(error.message, true); }
   finally { companyBusy = false; $('#companyFileInput').value = ''; $('#replaceCompanyFileInput').value = ''; renderCompanyJob(); }
+}
+async function findCompanySuggestions() {
+  if (suggestionsBusy || companyBusy) return;
+  const job = state.companyJobs[0];
+  const missing = job.results.flatMap((item, index) => item.status === 'unresolved' && !item.suggestions?.length ? [index] : []);
+  if (!missing.length) return;
+  suggestionsBusy = true;
+  renderCompanyJob();
+  let found = 0, failed = 0;
+  for (const [position, index] of missing.entries()) {
+    const button = $('#findCompanySuggestions');
+    if (button) button.textContent = `Websuche ${position + 1} / ${missing.length} …`;
+    try { const result = await api('/api/company-import/suggest', { id: job.id, index }); if (result.suggestions.length) found++; }
+    catch { failed++; }
+  }
+  suggestionsBusy = false;
+  await refresh(true);
+  toast(`${found} Unternehmen mit Vorschlägen${failed ? ` · ${failed} Suchanfragen fehlgeschlagen` : ''}.`);
+}
+async function confirmCompanyUrl(index, url) {
+  try {
+    const result = await api('/api/company-import/confirm', { id: state.companyJobs[0].id, index, url });
+    await refresh(true);
+    await startScan([result.siteId]);
+  } catch (error) { toast(error.message, true); }
 }
 async function importCompanyFile(file, replaceJobId = null) {
   if (!file) return;
@@ -250,6 +283,7 @@ document.addEventListener('click', async event => {
   const source = event.target.closest('[data-source]'); if (source) { currentSource = source.dataset.source; return renderSource(); }
   if (event.target.closest('#stopCompanyImport')) { try { await api('/api/company-import/stop'); await refresh(true); toast('Firmenimport wird gestoppt.'); } catch (error) { toast(error.message, true); } return; }
   if (event.target.closest('#retryCompanyImport')) return startCompanyImport({ id: state.companyJobs[0].id }, '/api/company-import/retry');
+  if (event.target.closest('#findCompanySuggestions')) return findCompanySuggestions();
   if (event.target.closest('#replaceCompanyList')) {
     $('#replaceCompanyFileInput').dataset.jobId = state.companyJobs[0].id;
     $('#replaceCompanyFileInput').click();
@@ -262,17 +296,10 @@ document.addEventListener('click', async event => {
     catch (error) { toast(error.message, true); }
     return;
   }
-  const suggestion = event.target.closest('[data-company-url]');
-  if (suggestion) {
-    try {
-      await api('/api/import', { text: suggestion.dataset.companyUrl });
-      await refresh(true);
-      const site = state.sites.find(item => item.url === suggestion.dataset.companyUrl);
-      if (!site) throw new Error('Webseite konnte nicht übernommen werden. Bitte Negativliste prüfen.');
-      await startScan([site.id]);
-    } catch (error) { toast(error.message, true); }
-    return;
-  }
+  const suggestion = event.target.closest('[data-company-confirm]');
+  if (suggestion) return confirmCompanyUrl(Number(suggestion.dataset.companyConfirm), suggestion.dataset.companyUrl);
+  const manual = event.target.closest('[data-company-manual]');
+  if (manual) return confirmCompanyUrl(Number(manual.dataset.companyManual), $(`[data-company-url-input="${manual.dataset.companyManual}"]`).value.trim());
 });
 document.addEventListener('change', event => {
   if (event.target.matches('[data-select]')) { event.target.checked ? selected.add(event.target.dataset.select) : selected.delete(event.target.dataset.select); renderTable(); }

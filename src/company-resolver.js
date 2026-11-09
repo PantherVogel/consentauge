@@ -2,13 +2,15 @@ const { normalizeUrl } = require('./import');
 
 const COUNTRY_IDS = { DE: 'Q183', AT: 'Q40', CH: 'Q39' };
 const COUNTRY_TLDS = { DE: '.de', AT: '.at', CH: '.ch' };
-const BLOCKED_HOSTS = /(?:^|\.)(?:wikipedia\.org|wikidata\.org|facebook\.com|instagram\.com|linkedin\.com|youtube\.com|xing\.com|northdata\.(?:de|com)|firmenabc\.at|herold\.at)$/i;
+const BLOCKED_HOSTS = /(?:^|\.)(?:wikipedia\.org|wikidata\.org|duckduckgo\.com|facebook\.com|instagram\.com|linkedin\.com|youtube\.com|xing\.com|northdata\.(?:de|com)|firmenabc\.at|herold\.at|dnb\.com|openregister\.de|kununu\.com|glassdoor\.(?:com|de)|meinestadt\.de|kompass\.com|indeed\.com|cylex\.(?:de|at|ch)|allbiz\.(?:de|at|ch)|wlw\.de|wer-zu-wem\.de|firmen\.wko\.at)$/i;
 const AGENT = 'ConsentAuge/0.1 (company website matching)';
 const OSM_CACHE_AGE = 30 * 24 * 60 * 60 * 1000;
+const WEB_CACHE_AGE = 7 * 24 * 60 * 60 * 1000;
 let nextOsmRequestAt = 0;
 let osmBlockedUntil = 0;
 let nextWikidataRequestAt = 0;
 let wikidataBlockedUntil = 0;
+let nextWebRequestAt = 0;
 
 function words(value) {
   return String(value || '').normalize('NFKD').replace(/\p{M}/gu, '').replace(/ß/g, 'ss').toLowerCase()
@@ -206,6 +208,51 @@ async function braveCandidates(company, signal, key) {
   }).filter(Boolean);
 }
 
+function plainText(value) {
+  return String(value || '').replace(/<[^>]+>/g, ' ').replace(/&(?:amp|quot|apos|lt|gt|nbsp);/gi, entity =>
+    ({ '&amp;': '&', '&quot;': '"', '&apos;': "'", '&lt;': '<', '&gt;': '>', '&nbsp;': ' ' })[entity.toLowerCase()] || ' ')
+    .replace(/&#(\d+);/g, (_, number) => Number(number) <= 0x10ffff ? String.fromCodePoint(Number(number)) : ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+function freeSearchResults(html, company) {
+  const candidates = [];
+  const links = [...String(html).matchAll(/<a\b(?=[^>]*\bclass=['"]result-link['"])[^>]*\bhref=['"]([^'"]+)['"][^>]*>([\s\S]*?)<\/a>/gi)];
+  for (const [index, link] of links.entries()) {
+    try {
+      const redirect = new URL(link[1].replace(/&amp;/gi, '&'), 'https://lite.duckduckgo.com');
+      const target = redirect.hostname.endsWith('duckduckgo.com') && redirect.pathname === '/l/' ? redirect.searchParams.get('uddg') : redirect.href;
+      const url = siteOrigin(target);
+      if (!url) continue;
+      const title = plainText(link[2]);
+      const hostMatch = hostSimilarity(company.name, url);
+      const titleMatch = similarity(company.name, title);
+      if (hostMatch < .25 && titleMatch < .45) continue;
+      candidates.push({ url, score: Math.round(hostMatch * 70 + titleMatch * 20 + Math.max(0, 10 - index)),
+        source: 'Websuche · unbestätigt', sourceUrl: redirect.href, label: title || url });
+    } catch {}
+  }
+  return candidates;
+}
+
+async function freeWebCandidates(company, signal, cache, saveCache) {
+  const key = `web|${company.name.toLocaleLowerCase('de')}|${company.country || ''}`;
+  const cached = cache?.[key];
+  if (cached && Date.now() - cached.fetchedAt < WEB_CACHE_AGE && Array.isArray(cached.candidates)) return cached.candidates;
+  const now = Date.now();
+  const wait = Math.max(0, nextWebRequestAt - now);
+  nextWebRequestAt = Math.max(now, nextWebRequestAt) + 1800;
+  await waitDelay(wait, signal);
+  const query = [company.name, company.city, 'offizielle Webseite'].filter(Boolean).join(' ');
+  const response = await fetch(`https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`, {
+    headers: { 'User-Agent': AGENT, Accept: 'text/html' }, signal: requestSignal(signal)
+  });
+  if (!response.ok) throw new Error(`Freie Websuche antwortet mit HTTP ${response.status}.`);
+  const candidates = freeSearchResults((await response.text()).slice(0, 250000), company);
+  if (candidates.length && cache && typeof cache === 'object') { cache[key] = { fetchedAt: Date.now(), candidates }; saveCache?.(); }
+  return candidates;
+}
+
 function chooseCandidate(candidates, threshold) {
   const byHost = new Map();
   for (const candidate of candidates) {
@@ -244,9 +291,14 @@ async function resolveCompany(company, { signal, braveKey = process.env.BRAVE_SE
   if (fromBrave.match && (strongWikidataHosts.size < 2 || strongWikidataHosts.has(new URL(fromBrave.match.url).hostname.replace(/^www\./, '')))) {
     return { status: 'matched', ...fromBrave.match, suggestions: [] };
   }
-  const suggestions = [...new Map([...fromWikidata.suggestions, ...fromOsm.suggestions, ...fromBrave.suggestions].map(item => [item.url, item])).values()].slice(0, 3);
-  const reason = braveError || osmError || wikidataError || (!braveKey ? 'Kein eindeutiger Treffer in Wikidata oder OpenStreetMap. Eine allgemeine Websuche benötigt einen Suchdienst.' : 'Keine eindeutige offizielle Webseite gefunden.');
+  let freeWeb = [], freeWebError = '';
+  try { freeWeb = await freeWebCandidates(company, signal, lookupCache, saveLookupCache); }
+  catch (error) { if (signal?.aborted) throw error; freeWebError = error.message; }
+  const fromFreeWeb = chooseCandidate(freeWeb, Infinity);
+  const suggestions = [...new Map([...fromWikidata.suggestions, ...fromOsm.suggestions, ...fromBrave.suggestions, ...fromFreeWeb.suggestions].map(item => [item.url, item])).values()].slice(0, 3);
+  const reason = suggestions.length ? 'Mögliche Webseiten gefunden. Bitte vor dem Scan prüfen und bestätigen.'
+    : braveError || freeWebError || osmError || wikidataError || 'Keine passende Webseite gefunden. Bitte manuell suchen oder eine URL eingeben.';
   return { status: 'unresolved', reason, suggestions };
 }
 
-module.exports = { resolveCompany, wikidataCandidates, osmCandidates, braveCandidates, chooseCandidate, similarity, siteOrigin };
+module.exports = { resolveCompany, wikidataCandidates, osmCandidates, braveCandidates, freeWebCandidates, freeSearchResults, chooseCandidate, similarity, siteOrigin };

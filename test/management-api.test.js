@@ -22,7 +22,8 @@ test('Markierte Webseiten löschen und Unternehmensliste entfernen oder ersetzen
     exclusions: [], runs: [], companyLookupCache: {}, settings: {},
     companyJobs: [
       { id: 'old-list', sourceName: 'alt.csv', companies: [{ name: 'Alt' }], total: 1,
-        completed: 1, status: 'complete', finishedAt, siteIds: ['site-a', 'site-c'], results: [] },
+        completed: 1, status: 'complete', finishedAt, siteIds: ['site-a', 'site-c'],
+        results: [{ name: 'Alt', status: 'unresolved', suggestions: [] }] },
       { id: 'other-list', sourceName: 'andere.csv', companies: [{ name: 'Andere' }], total: 1,
         completed: 1, status: 'complete', finishedAt, siteIds: ['site-b'], results: [] }
     ]
@@ -63,6 +64,14 @@ test('Markierte Webseiten löschen und Unternehmensliste entfernen oder ersetzen
     assert.deepEqual(state.companyJobs.map(job => job.id), ['old-list']);
     assert.deepEqual(state.sites.map(site => site.id), ['site-c']);
 
+    const blocked = await post('/api/company-import/confirm', { id: 'old-list', index: 0, url: 'https://www.linkedin.com/company/alt' });
+    assert.equal(blocked.status, 400);
+    const confirmed = await post('/api/company-import/confirm', { id: 'old-list', index: 0, url: 'https://confirmed.example/kontakt' });
+    assert.equal(confirmed.status, 200);
+    state = await read();
+    assert.equal(state.sites.find(site => site.url === 'https://confirmed.example/kontakt')?.name, 'Alt');
+    assert.equal(state.companyJobs[0].results[0].status, 'matched');
+
     const invalidReplacement = await post('/api/company-import', { replaceJobId: 'missing-list', text: 'Neue Firma' });
     assert.equal(invalidReplacement.status, 400);
     assert.equal((await read()).companyJobs[0].id, 'old-list');
@@ -73,7 +82,7 @@ test('Markierte Webseiten löschen und Unternehmensliste entfernen oder ersetzen
     state = await read();
     assert.equal(state.companyJobs.length, 1);
     assert.equal(state.companyJobs[0].sourceName, 'neu.json');
-    assert.equal(state.sites.length, 1);
+    assert.equal(state.sites.length, 2);
   } finally {
     child.kill('SIGTERM');
     await new Promise(resolve => { if (child.exitCode !== null) resolve(); else child.once('exit', resolve); });

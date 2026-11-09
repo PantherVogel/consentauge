@@ -4,8 +4,8 @@ const path = require('node:path');
 const { timingSafeEqual } = require('node:crypto');
 const { loadConfig } = require('./config');
 const { getState, save, id, screenshotDir } = require('./store');
-const { parseInput, parseCompanyInput, isExcluded } = require('./import');
-const { resolveCompany } = require('./company-resolver');
+const { parseInput, parseCompanyInput, normalizeUrl, isExcluded } = require('./import');
+const { resolveCompany, freeWebCandidates, chooseCandidate, siteOrigin } = require('./company-resolver');
 const { createCompanyJobs } = require('./company-jobs');
 const { scanSite, browserPath } = require('./scanner');
 const { createRunManager } = require('./runs');
@@ -178,6 +178,51 @@ const server = http.createServer(async (req, res) => {
         if (!previous || !previous.finishedAt) return json(res, 404, { error: 'Abgeschlossene Unternehmensliste nicht gefunden.' });
         state.companyJobs = state.companyJobs.filter(job => job.id !== data.id);
         save(); return json(res, 200, { deleted: 1 });
+      }
+      if (url.pathname === '/api/company-import/suggest') {
+        const job = state.companyJobs.find(item => item.id === data.id);
+        const index = data.index;
+        if (!job?.finishedAt || !Number.isInteger(index) || index < 0 || job.results[index]?.status !== 'unresolved' || !job.companies[index]) {
+          throw new Error('Offenes Unternehmen nicht gefunden.');
+        }
+        const candidates = await freeWebCandidates(job.companies[index], undefined, state.companyLookupCache, save);
+        const proposals = chooseCandidate(candidates, Infinity).suggestions;
+        const result = job.results[index];
+        if (result.status !== 'unresolved') return json(res, 409, { error: 'Dieses Unternehmen wurde inzwischen bestätigt.' });
+        result.suggestions = [...new Map([...(result.suggestions || []), ...proposals].map(item => [item.url, item])).values()].slice(0, 3);
+        if (result.suggestions.length) result.reason = 'Mögliche Webseiten gefunden. Bitte vor dem Scan prüfen und bestätigen.';
+        save(); return json(res, 200, { suggestions: result.suggestions });
+      }
+      if (url.pathname === '/api/company-import/confirm') {
+        if (runs.progress() || companyJobs.isRunning()) throw new Error('Bitte den laufenden Such- oder Scanvorgang abwarten.');
+        const job = state.companyJobs.find(item => item.id === data.id);
+        const index = data.index;
+        if (!job?.finishedAt || !Number.isInteger(index) || index < 0 || job.results[index]?.status !== 'unresolved' || !job.companies[index]) {
+          throw new Error('Offenes Unternehmen nicht gefunden.');
+        }
+        const company = job.companies[index];
+        const confirmedUrl = normalizeUrl(String(data.url || ''));
+        if (!confirmedUrl || !siteOrigin(confirmedUrl)) throw new Error('Bitte eine gültige Unternehmenswebseite eingeben.');
+        if (isExcluded(confirmedUrl, state.exclusions)) throw new Error('Diese Webseite steht auf der Negativliste.');
+        const requested = new URL(confirmedUrl);
+        const hostname = requested.hostname.replace(/^www\./, '');
+        let site = state.sites.find(item => {
+          const saved = new URL(item.url);
+          return item.url === confirmedUrl || (requested.pathname === '/' && saved.pathname === '/'
+            && saved.hostname.replace(/^www\./, '') === hostname);
+        });
+        let added = false;
+        if (!site) {
+          addSites([{ url: confirmedUrl, name: company.name, industry: company.industry,
+            size: '', revenue: '', source: 'Manuell bestätigt' }]);
+          site = state.sites.find(item => item.url === confirmedUrl);
+          added = true;
+        }
+        if (!site) throw new Error('Webseite konnte nicht übernommen werden.');
+        if (!job.siteIds.includes(site.id)) job.siteIds.push(site.id);
+        job.results[index] = { name: company.name, status: added ? 'matched' : 'existing', url: site.url,
+          source: 'Manuell bestätigt', confirmedAt: new Date().toISOString() };
+        save(); return json(res, 200, { siteId: site.id, added });
       }
       if (url.pathname === '/api/exclusions') {
         const rule = String(data.rule || '').trim().toLowerCase().replace(/^https?:\/\//, '');
