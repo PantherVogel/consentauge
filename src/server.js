@@ -12,6 +12,7 @@ const { createRunManager } = require('./runs');
 const { csvCell } = require('./export');
 const { createAuditPdf } = require('./audit-pdf');
 const { associateCompanyName } = require('./company-links');
+const { setManualCheck, clearManualCheck } = require('./manual-checks');
 const discovery = require('./discovery');
 
 const config = loadConfig();
@@ -247,6 +248,14 @@ const server = http.createServer(async (req, res) => {
         state.sites = state.sites.filter(site => !toDelete.has(site.id));
         for (const job of state.companyJobs) job.siteIds = (job.siteIds || []).filter(siteId => !toDelete.has(siteId));
         save(); return json(res, 200, { deleted: matched.length });
+      }
+      if (url.pathname === '/api/sites/manual-check') {
+        if (runs.progress() || companyJobs.isRunning()) throw new Error('Während eines Scans kann kein Prüfbefund geändert werden.');
+        const site = state.sites.find(item => item.id === data.siteId);
+        if (!site) return json(res, 404, { error: 'Webseite nicht gefunden.' });
+        if (data.clear === true) clearManualCheck(site, data.checkId);
+        else setManualCheck(site, data.checkId, data.status, data.evidence);
+        save(); return json(res, 200, { site });
       }
       if (url.pathname === '/api/discover') {
         if (companyJobs.isRunning()) throw new Error('Bitte den laufenden Firmenimport abwarten.');

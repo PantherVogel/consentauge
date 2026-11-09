@@ -166,7 +166,7 @@ function renderDetail(site) {
     ${(site.companyNames || []).length ? `<div class="company-link-list"><span>ZUGEORDNETE UNTERNEHMEN</span><strong>${esc(site.companyNames.join(' · '))}</strong></div>` : ''}
     <div class="detail-meta"><div><span>BRANCHE</span><strong>${esc(site.industry || 'Unbekannt')}</strong></div><div><span>MITARBEITER</span><strong>${esc(site.size || 'Unbekannt')}</strong></div><div><span>UMSATZ</span><strong>${esc(site.revenue || 'Unbekannt')}</strong></div><div><span>QUELLE</span><strong>${esc(site.source || 'Import')}</strong></div></div>
     ${['error','blocked'].includes(result?.status) ? `<div class="inline-notice error" style="margin:16px 0">${esc(result.error)}</div>` : ''}
-    ${checks.length ? `<div class="detail-score"><div class="score-circle ${failed ? 'bad' : notices ? 'notice' : unknown ? 'unknown' : ''}">${unknown === checks.length ? '?' : `${passed}/9`}</div><div><strong>${passed} erfüllt · ${failed} auffällig · ${notices} Gestaltungshinweis${notices === 1 ? '' : 'e'} · ${unknown} unklar</strong><span>Geprüft am ${shortDate(result.checkedAt)}</span></div></div><h3 class="detail-heading">Kriterien im Detail</h3>${checks.map(c => `<div class="check-row"><div class="check-icon ${esc(c.status)}">${c.status === 'pass' ? '✓' : c.status === 'fail' ? '×' : c.status === 'notice' ? '!' : '·'}</div><div><strong>${esc(c.label)}</strong>${c.status === 'notice' ? '<span class="check-status notice">Gestaltungshinweis</span>' : ''}<p>${esc(c.evidence)}</p></div></div>`).join('')}` : '<p class="drawer-note">Diese Webseite wurde noch nicht erfolgreich geprüft.</p>'}
+    ${checks.length ? `<div class="detail-score"><div class="score-circle ${failed ? 'bad' : notices ? 'notice' : unknown ? 'unknown' : ''}">${unknown === checks.length ? '?' : `${passed}/9`}</div><div><strong>${passed} erfüllt · ${failed} auffällig · ${notices} Gestaltungshinweis${notices === 1 ? '' : 'e'} · ${unknown} unklar</strong><span>Geprüft am ${shortDate(result.checkedAt)}</span></div></div><h3 class="detail-heading">Kriterien im Detail</h3>${checks.map(c => `<div class="check-row"><div class="check-icon ${esc(c.status)}">${c.status === 'pass' ? '✓' : c.status === 'fail' ? '×' : c.status === 'notice' ? '!' : '·'}</div><div class="check-content"><strong>${esc(c.label)}${c.manual ? ' <span class="manual-badge">MANUELL BESTÄTIGT</span>' : ''}</strong>${c.status === 'notice' ? '<span class="check-status notice">Gestaltungshinweis</span>' : ''}<p>${esc(c.evidence)}</p>${c.manual ? `<small class="check-auto">Automatisch: ${esc(c.automaticStatus || 'unbekannt')} · ${esc(c.automaticEvidence || '')}</small>` : ''}<button class="text-button check-edit" data-manual-check="${esc(c.id)}" data-site="${esc(site.id)}">${c.manual ? 'Befund bearbeiten' : 'Befund manuell korrigieren'} →</button></div></div>`).join('')}` : '<p class="drawer-note">Diese Webseite wurde noch nicht erfolgreich geprüft.</p>'}
     ${result?.screenshot ? `<h3 class="detail-heading">Screenshot beim Laden</h3><img class="screenshot" src="/api/screenshots/${esc(result.screenshot)}" alt="Screenshot von ${esc(host(site.url))}">` : ''}
     ${result?.bannerText ? `<h3 class="detail-heading">Erkannter Banner-Text</h3><p class="drawer-note">${esc(result.bannerText)}</p>` : ''}
     <p class="drawer-note">Automatische technische Vorprüfung. Bei geschlossenen Shadow Roots, CMP-Frames und unbekannten Trackern ist eine manuelle Nachprüfung sinnvoll.</p>
@@ -174,6 +174,29 @@ function renderDetail(site) {
 }
 function openDrawer(id) { activeDetail = id; const site = state.sites.find(s => s.id === id); if (!site) return; renderDetail(site); $('#drawerBackdrop').classList.remove('hidden'); $('#detailDrawer').classList.add('open'); }
 function closeDrawer() { activeDetail = null; $('#drawerBackdrop').classList.add('hidden'); $('#detailDrawer').classList.remove('open'); }
+function openManualCheck(siteId, checkId) {
+  const site = state.sites.find(item => item.id === siteId);
+  const check = site?.result?.checks?.find(item => item.id === checkId);
+  if (!check) return;
+  const dialog = $('#manualCheckDialog');
+  dialog.dataset.siteId = siteId;
+  dialog.dataset.checkId = checkId;
+  $('#manualCheckTitle').textContent = check.label;
+  $('#manualCheckStatus').value = check.status;
+  $('#manualCheckNote').value = site.manualChecks?.[checkId]?.evidence || '';
+  $('#clearManualCheck').hidden = !check.manual;
+  dialog.showModal();
+}
+async function saveManualCheck(clear = false) {
+  const dialog = $('#manualCheckDialog');
+  try {
+    await api('/api/sites/manual-check', { siteId: dialog.dataset.siteId, checkId: dialog.dataset.checkId,
+      ...(clear ? { clear: true } : { status: $('#manualCheckStatus').value, evidence: $('#manualCheckNote').value }) });
+    dialog.close();
+    await refresh(true);
+    toast(clear ? 'Manuelle Korrektur entfernt.' : 'Manueller Befund gespeichert.');
+  } catch (error) { toast(error.message, true); }
+}
 async function importText() {
   const text = $('#urlInput').value.trim();
   if (!text) return toast('Bitte mindestens eine URL eingeben.', true);
@@ -279,6 +302,7 @@ document.addEventListener('click', async event => {
   const nav = event.target.closest('[data-view]'); if (nav) return go(nav.dataset.view);
   const goButton = event.target.closest('[data-go]'); if (goButton) return go(goButton.dataset.go);
   const detail = event.target.closest('[data-detail]'); if (detail) return openDrawer(detail.dataset.detail);
+  const manualCheck = event.target.closest('[data-manual-check]'); if (manualCheck) return openManualCheck(manualCheck.dataset.site, manualCheck.dataset.manualCheck);
   const remove = event.target.closest('[data-delete]'); if (remove) { try { await api('/api/sites/delete', { id: remove.dataset.delete }); selected.delete(remove.dataset.delete); await refresh(true); toast('Webseite entfernt.'); } catch (error) { toast(error.message, true); } return; }
   const rule = event.target.closest('[data-remove-rule]'); if (rule) { try { await api('/api/exclusions/delete', { id: rule.dataset.removeRule }); await refresh(true); toast('Regel entfernt.'); } catch (error) { toast(error.message, true); } return; }
   const rescan = event.target.closest('[data-rescan]'); if (rescan) { closeDrawer(); return startScan([rescan.dataset.rescan]); }
@@ -311,6 +335,9 @@ $('#clearSelection').addEventListener('click', () => { selected.clear(); renderT
 $('#deleteSelected').addEventListener('click', deleteSelectedSites);
 $('#cancelAction').addEventListener('click', () => $('#actionDialog').close('cancel'));
 $('#confirmAction').addEventListener('click', () => $('#actionDialog').close('confirm'));
+$('#cancelManualCheck').addEventListener('click', () => $('#manualCheckDialog').close());
+$('#saveManualCheck').addEventListener('click', () => saveManualCheck());
+$('#clearManualCheck').addEventListener('click', () => saveManualCheck(true));
 ['siteSearch','industryFilter','sizeFilter','revenueFilter','statusFilter'].forEach(id => $(`#${id}`).addEventListener(id === 'siteSearch' ? 'input' : 'change', renderTable));
 $('#importTop').addEventListener('click', () => { go('sites'); $('#importPanel').scrollIntoView({ behavior: 'smooth' }); });
 $('#importUrls').addEventListener('click', importText);

@@ -276,6 +276,30 @@ const INSPECT_SCRIPT = `(() => {
     buttons: buttonData.slice(0, 12).map(plain), element: { tag: best.el.tagName, id: best.el.id, className: String(best.el.className).slice(0, 160) } };
 })()`;
 
+const LEGAL_VISIBILITY_SCRIPT = `(() => {
+  const root = document.querySelector('main,[role="main"],article') || document.body;
+  const text = [...root.querySelectorAll('h1,h2,h3,p,li')].filter(el => {
+    const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+    return (el.innerText || '').trim().length > 20 && r.width > 50 && r.height > 8 && r.bottom > 80 && r.top < innerHeight - 30 && s.visibility !== 'hidden';
+  }).slice(0, 14);
+  let blocked = 0, sampled = 0;
+  for (const el of text) {
+    const r = el.getBoundingClientRect();
+    const x = Math.max(2, Math.min(innerWidth - 2, r.x + Math.min(r.width / 2, 300)));
+    const y = Math.max(80, Math.min(innerHeight - 30, r.y + Math.min(r.height / 2, 20)));
+    if (y < r.top || y > r.bottom) continue;
+    sampled++;
+    let hit = document.elementFromPoint(x, y);
+    while (hit?.shadowRoot?.elementFromPoint(x, y)) hit = hit.shadowRoot.elementFromPoint(x, y);
+    if (hit === el || el.contains(hit)) continue;
+    for (let node = hit; node; node = node.parentNode || node.getRootNode()?.host) {
+      if (node.nodeType !== 1) continue;
+      if (/usercentrics|cookiebot|onetrust|didomi|borlabs|consent|cookie|cmp|overlay/i.test(String(node.id || '') + ' ' + String(node.className || ''))) { blocked++; break; }
+    }
+  }
+  return { sampled, blocked };
+})()`;
+
 const SETTINGS_SCRIPT = `(() => {
   function all(root, depth = 0) {
     const items = [...root.querySelectorAll('*')];
@@ -344,6 +368,21 @@ const DISCLOSURE_SCRIPT = `(() => {
   }
   const usercentricsTabs = nodes.find(el => el.id === 'uc-tabs-header' && visible(el));
   if (usercentricsTabs) {
+    const categoryTab = nodes.find(el => el.id === 'categories-tab-button' && visible(el));
+    const serviceTab = nodes.find(el => el.id === 'services-tab-button' && visible(el));
+    if (categoryTab && serviceTab) {
+      const titles = () => new Set(nodes.filter(el => el.matches('.uc-expandable-card') && visible(el))
+        .map(el => (el.querySelector('.uc-card-title,.list-item-header-title')?.innerText || '').trim()).filter(Boolean)).size;
+      const categoryView = categoryTab.classList.contains('active');
+      const serviceView = serviceTab.classList.contains('active');
+      const cookieCount = categoryView ? titles() : 0;
+      const serviceCount = serviceView ? titles() : 0;
+      const target = categoryView ? serviceTab : serviceView ? categoryTab : null;
+      target?.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const rect = target?.getBoundingClientRect();
+      return { serviceCount, cookieCount, serviceKind: 'Services', cookieKind: 'Cookie-Kategorien', panelFound: true,
+        target: rect ? { text: (target.innerText || '').trim().slice(0, 80), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } } : null };
+    }
     const listedNames = selector => new Set(nodes.filter(el => el.matches(selector) && visible(el))
       .map(el => (el.querySelector('.uc-card-title,.list-item-header-title')?.innerText || '').trim())
       .filter(Boolean)).size;
@@ -573,6 +612,13 @@ function thirdPartyHosts(requests, pageUrl) {
 function externalService(host) {
   if (hostMatches(host, 'cookiebot.com')) return { name: 'Cookiebot (Usercentrics)', type: 'Consent-Verwaltung', uncertain: false };
   if (hostMatches(host, 'usercentrics.eu') || hostMatches(host, 'usercentrics.com')) return { name: 'Usercentrics', type: 'Consent-Verwaltung', uncertain: false };
+  const cmp = [
+    [/onetrust|cookielaw|cookiepro/i, 'OneTrust'], [/didomi/i, 'Didomi'], [/borlabs/i, 'Borlabs Cookie'],
+    [/iubenda/i, 'iubenda'], [/trustarc/i, 'TrustArc'], [/quantcast/i, 'Quantcast Choice'],
+    [/consentmanager/i, 'consentmanager'], [/sourcepoint/i, 'Sourcepoint'], [/cookieyes/i, 'CookieYes'],
+    [/osano/i, 'Osano'], [/cookiefirst/i, 'CookieFirst']
+  ].find(([pattern]) => pattern.test(host));
+  if (cmp) return { name: cmp[1], type: 'Consent-Verwaltung', uncertain: false };
   if (hostMatches(host, 'googletagmanager.com')) return { name: 'Google Tag Manager', type: 'Tag-Manager geladen; kein Tracking-Event belegt', uncertain: false };
   if (host === 'securepubads.g.doubleclick.net') return { name: 'Google Publisher Tag (Ad Manager)', type: 'Werbetechnik geladen; noch kein Werbeaufruf belegt', uncertain: false };
   if (hostMatches(host, 'youtube-nocookie.com') || hostMatches(host, 'youtube.com')) return { name: 'YouTube', type: 'Videoverbindung', uncertain: false };
@@ -589,6 +635,31 @@ function externalService(host) {
   const known = PROVIDERS.find(provider => provider.domains.some(domain => hostMatches(host, domain)));
   if (known) return { name: known.name, type: 'Analyse-/Werbedienst kontaktiert', violation: true, uncertain: false };
   return { name: `Unbekannter Dienst (${host})`, type: 'externe Verbindung', uncertain: true };
+}
+
+function summarizeRequests(requests, pageUrl, afterReject = false) {
+  const tracking = trackingEndpoints(requests);
+  const scripts = trackingScriptLoads(requests);
+  const ads = advertisingEndpoints(requests);
+  const hosts = thirdPartyHosts(requests, pageUrl);
+  const services = new Map();
+  const severity = { info: 0, unknown: 1, fail: 2 };
+  const add = (name, type, status) => {
+    const previous = services.get(name);
+    if (!previous || severity[status] > severity[previous.status]) services.set(name, { type, status });
+  };
+  for (const item of tracking) add(item.provider, 'Tracking-Anfrage', 'fail');
+  for (const item of scripts) add(item.provider, 'Skript geladen; Event nicht belegt', 'fail');
+  for (const item of ads) add(item.provider, afterReject ? 'Werbeanfrage nach Ablehnung' : 'Werbeanfrage; Consent-Signal prüfen', afterReject ? 'fail' : 'unknown');
+  const measuredHosts = new Set([...tracking, ...scripts, ...ads].map(item => new URL(item.endpoint).hostname));
+  for (const host of hosts) {
+    if (measuredHosts.has(host)) continue;
+    const service = externalService(host);
+    add(service.name, service.type, service.violation ? 'fail' : service.uncertain ? 'unknown' : 'info');
+  }
+  return { services, tracking, scripts, ads, hosts,
+    failed: [...services.values()].some(item => item.status === 'fail'),
+    unknown: [...services.values()].some(item => item.status === 'unknown') };
 }
 
 function rgbColor(value) {
@@ -650,7 +721,7 @@ function challengeReason(snapshot, documentStatus) {
   const title = snapshot.pageTitle || '';
   const body = snapshot.pageText || '';
   if (/human verification|just a moment|attention required|access denied|security check|bot detection|captcha|mensch.*(prüf|verifiz)|sicherheitsüberprüfung/i.test(title)) return `Zugriffsschutz statt Zielseite geladen: ${title}.`;
-  if (/lassen sie uns prüfen, ob sie ein mensch sind|verify you are human|checking your browser|captcha|ungewöhnliche aktivität/i.test(body)) return 'Zugriffsschutz/CAPTCHA statt Zielseite geladen.';
+  if (/lassen sie uns prüfen, ob sie ein mensch sind|wir prüfen, ob ihre verbindung.{0,60}sicher ist|verify you are human|checking your browser|captcha|ungewöhnliche aktivität/i.test(body)) return 'Zugriffsschutz/CAPTCHA statt Zielseite geladen.';
   if (documentStatus === 403 || documentStatus === 429 || documentStatus === 503) return `Zielseite antwortet mit HTTP ${documentStatus}; Bannerprüfung nicht möglich.`;
   return '';
 }
@@ -740,6 +811,7 @@ async function clickRect(cdp, rect) {
   const x = Math.round(rect.x + rect.width / 2), y = Math.round(rect.y + rect.height / 2);
   if (x < 0 || y < 0 || x > 1440 || y > 900) return false;
   try {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' }, 6000);
     await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 }, 6000);
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 }, 6000);
     return true;
@@ -747,6 +819,20 @@ async function clickRect(cdp, rect) {
     if (/Input\.dispatchMouseEvent: Zeitüberschreitung/.test(error.message)) return null;
     throw error;
   }
+}
+async function clickVisibleControl(cdp, button) {
+  if (!button?.rect) return false;
+  const x = Math.round(button.rect.x + button.rect.width / 2), y = Math.round(button.rect.y + button.rect.height / 2);
+  const expected = JSON.stringify(String(button.text || '').trim().replace(/\s+/g, ' ').toLowerCase());
+  const result = await cdp.send('Runtime.evaluate', { expression: `(() => {
+    let hit = document.elementFromPoint(${x}, ${y});
+    while (hit?.shadowRoot?.elementFromPoint(${x}, ${y})) hit = hit.shadowRoot.elementFromPoint(${x}, ${y});
+    const control = hit?.closest('button,a,input,[role="button"]');
+    const actual = (control?.innerText || control?.value || control?.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').toLowerCase();
+    if (!control || actual !== ${expected}) return false;
+    control.click(); return true;
+  })()`, returnByValue: true });
+  return result.result?.value === true;
 }
 async function navigate(cdp, url, signal, wait = 1600) {
   if (cdp.security) cdp.security.blockedNavigation = null;
@@ -762,52 +848,69 @@ async function resetConsent(cdp, url, signal) {
   await navigate(cdp, url, signal, 2200);
   return inspectAfterPageInteraction(cdp, signal);
 }
+async function inspectAfterDecision(cdp, signal) {
+  let snapshot;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    await delay(attempt ? 500 : 1100, undefined, { signal });
+    snapshot = await inspect(cdp);
+    if (!snapshot.banner) break;
+  }
+  return snapshot;
+}
 async function actionTest(cdp, url, key, signal) {
+  const postRequests = [];
+  let recording = false;
+  if (key === 'reject') cdp.on('Network.requestWillBeSent', params => {
+    if (recording && params.request?.url) postRequests.push(params.request.url);
+  });
   let before = await resetConsent(cdp, url, signal);
   if (!before.banner) before = await resetConsent(cdp, url, signal);
   const button = before[key];
   if (!button) return { worked: before.banner ? false : null, reason: before.banner ? `Schaltfläche „${key === 'accept' ? 'Akzeptieren' : 'Ablehnen'}“ fehlt.` : 'CMP-Banner in dieser Testsitzung nicht geladen.' };
   const stateBefore = await consentState(cdp, url);
+  recording = key === 'reject';
   const clicked = await clickRect(cdp, button.rect);
-  if (clicked !== true) return { worked: null, reason: clicked === null ? 'Klickversuch überschritt das Zeitlimit; Funktion nicht verifiziert.' : 'Schaltfläche liegt außerhalb des sichtbaren Bereichs.' };
-  await delay(1100, undefined, { signal });
-  const after = await inspect(cdp);
+  if (clicked !== true) { recording = false; return { worked: null, reason: clicked === null ? 'Klickversuch überschritt das Zeitlimit; Funktion nicht verifiziert.' : 'Schaltfläche liegt außerhalb des sichtbaren Bereichs.' }; }
+  let after = await inspectAfterDecision(cdp, signal);
+  if (after.banner) {
+    postRequests.length = 0;
+    if (await clickVisibleControl(cdp, button)) after = await inspectAfterDecision(cdp, signal);
+  }
+  recording = false;
   const dismissed = !after.banner;
   if (!dismissed) return { worked: false, reason: 'Banner bleibt nach Klick sichtbar.' };
+  const requestsAfterReject = postRequests.slice();
   const stateAfter = await consentState(cdp, url);
   await navigate(cdp, url, signal, 2800);
   const reloaded = await inspect(cdp);
-  if (reloaded.banner) return { worked: false, reason: 'Banner erscheint nach dem Neuladen erneut.' };
+  if (reloaded.banner) return { worked: true, reason: 'Banner verschwindet; nach dem Neuladen erneut sichtbar, Speicherung unklar.', postRequests: requestsAfterReject };
   const stateReloaded = await consentState(cdp, url);
   const stored = persistedConsent(stateBefore, stateAfter, stateReloaded);
-  if (stored) return { worked: true, reason: 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.' };
+  if (stored) return { worked: true, reason: 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.', postRequests: requestsAfterReject };
   const reopened = await reopenConsent(cdp, signal);
-  return { worked: reopened.worked ? true : null, reason: reopened.worked ? 'Banner verschwindet; der Sticky-Button öffnet die CMP nach dem Neuladen.' : 'Banner verschwindet, aber die Speicherung war nicht verifizierbar.' };
+  return { worked: true, reason: reopened.worked ? 'Banner verschwindet; der Sticky-Button öffnet die CMP nach dem Neuladen.' : 'Banner verschwindet; die Speicherung war nicht verifizierbar.', postRequests: requestsAfterReject };
 }
 
-function evaluateChecks({ snapshot, initialRequests, settings, settingsOpenedVia, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction }) {
-  const tracking = trackingEndpoints(initialRequests);
-  const scriptLoads = trackingScriptLoads(initialRequests);
-  const adRequests = advertisingEndpoints(initialRequests);
-  const externalHosts = thirdPartyHosts(initialRequests, snapshot.finalUrl);
+function evaluateChecks({ snapshot, initialRequests, rejectedRequests = [], settings, settingsOpenedVia, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction }) {
+  const initial = summarizeRequests(initialRequests, snapshot.finalUrl);
+  const afterReject = summarizeRequests(rejectedRequests, snapshot.finalUrl, true);
   const cmpUnobserved = !snapshot.banner && (snapshot.cmpHint || snapshot.frameHint || snapshot.scrollInteractionFailed);
   const checks = [];
-  const observedServices = new Map();
-  for (const item of tracking) observedServices.set(item.provider, 'Tracking-Anfrage');
-  for (const item of scriptLoads) if (!observedServices.has(item.provider)) observedServices.set(item.provider, 'Skript geladen');
-  for (const item of adRequests) if (!observedServices.has(item.provider)) observedServices.set(item.provider, 'Werbeanfrage; Consent-Signal manuell prüfen');
-  const otherHosts = externalHosts.filter(host => !tracking.some(item => new URL(item.endpoint).hostname === host) && !scriptLoads.some(item => new URL(item.endpoint).hostname === host) && !adRequests.some(item => new URL(item.endpoint).hostname === host));
-  for (const host of otherHosts) {
-    const service = externalService(host);
-    if (!observedServices.has(service.name)) observedServices.set(service.name, service.type);
-  }
-  const trackingEvidence = observedServices.size ? `Vor Zustimmung erkannte Dienste:\n${[...observedServices].map(([name, type]) => `• ${name} — ${type}`).join('\n')}${scriptLoads.length ? '\nEin Skriptabruf belegt für sich allein keinen gesendeten Tracking-Event.' : ''}` : '';
-  const uncertainHosts = otherHosts.filter(host => externalService(host).uncertain);
-  const knownExposures = otherHosts.filter(host => externalService(host).violation);
-  const unknownHosts = otherHosts.filter(host => externalService(host).name.startsWith('Unbekannter Dienst'));
-  const externalEvidence = unknownHosts.length ? `${unknownHosts.length} weitere externe Verbindung${unknownHosts.length === 1 ? '' : 'en'} ohne eindeutige Dienstzuordnung; Art und Zweck müssen geprüft werden.` : '';
-  checks.push(check('trackers', 'Drittanbieter vor Zustimmung', cmpUnobserved ? 'unknown' : tracking.length || scriptLoads.length || knownExposures.length ? 'fail' : adRequests.length || uncertainHosts.length ? 'unknown' : 'pass',
-    cmpUnobserved ? `${snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit' : 'CMP im Test-Browser nicht sichtbar'}; ${trackingEvidence || 'keine externen Dienste erfasst'}. Verhalten mit sichtbarem Banner manuell prüfen.` : [trackingEvidence, externalEvidence].filter(Boolean).join('\n') || 'Keine externen Hosts oder bekannten Tracking-Anfragen im Beobachtungsfenster erkannt.'));
+  const describe = (summary, heading) => {
+    const groups = [
+      ['fail', `${heading} auffällig`], ['unknown', `${heading} nicht eindeutig`],
+      ['info', `${heading} technisch beobachtet, nicht als Auffälligkeit bewertet`]
+    ];
+    return groups.map(([status, label]) => {
+      const items = [...summary.services].filter(([, item]) => item.status === status);
+      return items.length ? `${label}:\n${items.map(([name, item]) => `• ${name} — ${item.type}`).join('\n')}` : '';
+    }).filter(Boolean).join('\n');
+  };
+  const trackingEvidence = [describe(initial, 'Vor Zustimmung'), describe(afterReject, 'Nach Ablehnen')].filter(Boolean).join('\n') ||
+    'Keine bekannten Tracking-Anfragen im Beobachtungsfenster erkannt.';
+  const trackingStatus = cmpUnobserved ? 'unknown' : initial.failed || afterReject.failed ? 'fail' : initial.unknown || afterReject.unknown ? 'unknown' : 'pass';
+  checks.push(check('trackers', 'Drittanbieter ohne Zustimmung', trackingStatus,
+    cmpUnobserved ? `${snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit' : 'CMP im Test-Browser nicht sichtbar'}; ${trackingEvidence} Verhalten mit sichtbarem Banner manuell prüfen.` : trackingEvidence));
   checks.push(check('banner', 'Consent-Banner vorhanden', snapshot.banner ? 'pass' : cmpUnobserved ? 'unknown' : 'fail', snapshot.banner ? `Sichtbares Banner${snapshot.triggeredByScroll ? ' nach Scrollen' : ''}: ${snapshot.element.tag.toLowerCase()}${snapshot.element.id ? `#${snapshot.element.id}` : ''}.` : snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit; ein später erscheinendes Banner konnte nicht beurteilt werden.' : cmpUnobserved ? 'CMP-Code erkannt, aber kein sichtbares Banner im Test-Browser; manuell prüfen.' : 'Kein sichtbares Consent-Banner erkannt.'));
   let buttonsStatus = 'unknown', buttonsEvidence = 'Interaktive Prüfung deaktiviert.';
   if (!snapshot.banner || !snapshot.accept || !snapshot.reject) {
@@ -927,14 +1030,21 @@ async function scanSite(url, { interaction = true, signal } = {}) {
         .sort((a, b) => Number(b.clickable) - Number(a.clickable))[0];
       if (!link) { legalViews[kind] = { status: 'unknown', evidence: 'Kein Ziel für den Rechtstext gefunden.' }; continue; }
       try {
+        await resetConsent(cdp, url, signal);
         documentStatus = 0;
-        await navigate(cdp, link.href, signal, 1500);
-        const legalPage = await inspect(cdp);
+        await navigate(cdp, link.href, signal, 2500);
+        const legalPage = await inspectAfterPageInteraction(cdp, signal);
+        const readability = await evaluate(cdp, LEGAL_VISIBILITY_SCRIPT);
         const legalChallenge = challengeReason(legalPage, documentStatus);
-        const blocked = legalPage.banner && (legalPage.bannerCoverage > .42 ||
+        const blocked = readability?.blocked > 0 || legalPage.banner && (
+          /\bwall\b|\bmodal\b/i.test(legalPage.element?.className || '') || legalPage.bannerCoverage > .42 ||
           legalPage.scrollLocked && legalPage.bannerCoverage > .25 || legalPage.blockingOverlayCoverage > .6);
         const invalid = documentStatus >= 400;
-        legalViews[kind] = legalChallenge ? { status: 'unknown', evidence: legalChallenge } : { status: blocked || invalid ? 'fail' : 'pass', evidence: invalid ? `Seite antwortet mit HTTP ${documentStatus}.` : blocked ? 'Consent-Dialog oder Overlay blockiert den Rechtstext.' : 'Seite geladen und ohne blockierendes Overlay lesbar.' };
+        legalViews[kind] = legalChallenge ? { status: 'unknown', evidence: legalChallenge } : {
+          status: blocked || invalid ? 'fail' : readability?.sampled ? 'pass' : 'unknown',
+          evidence: invalid ? `Seite antwortet mit HTTP ${documentStatus}.` : blocked ? 'Consent-Dialog oder Overlay blockiert den Rechtstext.' :
+            readability?.sampled ? 'Rechtstext sichtbar und ohne blockierendes Overlay lesbar.' : 'Rechtstext konnte im Test-Browser nicht sichtbar verifiziert werden.'
+        };
       } catch (error) { legalViews[kind] = { status: 'unknown', evidence: `Seite konnte nicht geprüft werden: ${error.message}.` }; }
     }
     let accept = null, reject = null, withdrawal = null, cookies = [];
@@ -948,8 +1058,8 @@ async function scanSite(url, { interaction = true, signal } = {}) {
         const acceptClicked = await clickRect(cdp, beforeAccept.accept.rect);
         if (acceptClicked !== true) accept = { worked: null, reason: acceptClicked === null ? 'Klickversuch überschritt das Zeitlimit; Funktion nicht verifiziert.' : 'Schaltfläche liegt außerhalb des sichtbaren Bereichs.' };
         else {
-          await delay(1400, undefined, { signal });
-          const after = await inspect(cdp);
+          let after = await inspectAfterDecision(cdp, signal);
+          if (after.banner && await clickVisibleControl(cdp, beforeAccept.accept)) after = await inspectAfterDecision(cdp, signal);
           if (after.banner) accept = { worked: false, reason: 'Banner bleibt nach Klick sichtbar.' };
           else {
             const stateAfter = await consentState(cdp, url);
@@ -963,13 +1073,13 @@ async function scanSite(url, { interaction = true, signal } = {}) {
               cookies = [...new Map([...cookies, ...reloadedCookies].map(cookie => [`${cookie.domain}|${cookie.path}|${cookie.name}`, cookie])).values()];
             } catch {}
             const reloaded = await inspect(cdp);
-            if (reloaded.banner) accept = { worked: false, reason: 'Banner erscheint nach dem Neuladen erneut.' };
+            if (reloaded.banner) accept = { worked: true, reason: 'Banner verschwindet; nach dem Neuladen erneut sichtbar, Speicherung unklar.' };
             else {
               const stateReloaded = await consentState(cdp, url);
               const stored = persistedConsent(stateBefore, stateAfter, stateReloaded);
               stage = 'Widerruf prüfen';
               withdrawal = immediateWithdrawal.worked ? immediateWithdrawal : await reopenConsent(cdp, signal);
-              accept = { worked: stored || withdrawal.worked ? true : null, reason: stored ? 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.' : withdrawal.worked ? 'Banner verschwindet; der Sticky-Button öffnet die CMP nach dem Neuladen.' : 'Banner verschwindet, aber die Speicherung war nicht verifizierbar.' };
+              accept = { worked: true, reason: stored ? 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.' : withdrawal.worked ? 'Banner verschwindet; der Sticky-Button öffnet die CMP nach dem Neuladen.' : 'Banner verschwindet; die Speicherung war nicht verifizierbar.' };
             }
           }
         }
@@ -983,11 +1093,14 @@ async function scanSite(url, { interaction = true, signal } = {}) {
         reject = await actionTest(rejectSession.cdp, url, 'reject', signal);
       } finally { await rejectSession.stop(); }
     }
-    const checks = evaluateChecks({ snapshot, initialRequests, settings, settingsOpenedVia, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction });
+    const rejectedRequests = reject?.postRequests || [];
+    const checks = evaluateChecks({ snapshot, initialRequests, rejectedRequests, settings, settingsOpenedVia, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction });
     return { url, finalUrl: snapshot.finalUrl, title: snapshot.pageTitle, checkedAt: new Date().toISOString(), checks,
       screenshot, bannerText: snapshot.bannerText || '', buttons: snapshot.buttons || [],
       diagnostics: { initialTrackingEndpoints: trackingEndpoints(initialRequests), initialTrackingScripts: trackingScriptLoads(initialRequests), initialAdRequests: advertisingEndpoints(initialRequests),
         thirdPartyHosts: thirdPartyHosts(initialRequests, snapshot.finalUrl),
+        afterRejectTrackingEndpoints: trackingEndpoints(rejectedRequests), afterRejectAdRequests: advertisingEndpoints(rejectedRequests),
+        afterRejectThirdPartyHosts: thirdPartyHosts(rejectedRequests, snapshot.finalUrl),
         observedProviders: [...new Set(acceptedRequests.map(providerFor).filter(Boolean).map(x => x.name))], observedCookieNames: cookies.map(x => x.name).slice(0, 80), requestCount: initialRequests.length },
       score: checks.every(c => c.status !== 'unknown') ? Math.round(100 * checks.filter(c => c.status === 'pass').length / checks.length) : null,
       status: 'complete' };

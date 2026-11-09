@@ -10,9 +10,9 @@ const COLORS = {
   unknown: '#596970', unknownBg: '#E9EEF0'
 };
 const CRITERIA = [
-  ['trackers', 'Drittanbieter vor Zustimmung', 'Werden bekannte Analyse- oder Werbedienste schon vor einer Einwilligung geladen oder kontaktiert?'],
+  ['trackers', 'Drittanbieter ohne Zustimmung', 'Werden bekannte Analyse- oder Werbedienste vor der Einwilligung oder nach dem Ablehnen kontaktiert? CMP-Dienste gelten dabei nicht als kritische Drittanbieter.'],
   ['banner', 'Consent-Banner vorhanden', 'Erscheint beim Aufruf der Webseite ein sichtbarer Dialog zur Einwilligung?'],
-  ['buttons', 'Akzeptieren und Ablehnen funktionieren', 'Sind beide Optionen direkt im Banner erreichbar und bleibt die Auswahl nach dem Klick bestehen?'],
+  ['buttons', 'Akzeptieren und Ablehnen funktionieren', 'Sind beide Optionen direkt im Banner erreichbar und schließt sich der Banner nach dem jeweiligen Klick?'],
   ['parity', 'Buttons gleichwertig gestaltet', 'Sind Größe, Schrift und optische Hervorhebung von Akzeptieren und Ablehnen vergleichbar?'],
   ['disclosure', 'Listen für Services und Cookies vorhanden', 'Zeigt die CMP Listen für Dienste sowie Cookies oder Cookie-Zwecke? Ihre Vollständigkeit wird nicht bewertet.'],
   ['legalLinks', 'Impressum und Datenschutz im Banner anklickbar', 'Sind die Links zu Impressum und Datenschutz direkt im Banner sichtbar und anklickbar?'],

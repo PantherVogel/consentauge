@@ -310,6 +310,13 @@ tbody tr:hover { background: #223238; }
 .action-dialog h2 { margin: 12px 0 8px; font: 700 22px/1.2 "Segoe UI Variable", "Segoe UI", Arial, sans-serif; }
 .action-dialog p { color: var(--ink-soft); font-size: 12px; line-height: 1.6; }
 .action-dialog-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 24px; }
+.manual-dialog { width: min(510px, calc(100vw - 36px)); }
+.manual-dialog .action-dialog-kicker { color: var(--accent); }
+.manual-dialog label { display: block; margin: 15px 0 6px; color: var(--ink-soft); font-size: 11px; font-weight: 700; }
+.manual-dialog select, .manual-dialog textarea { width: 100%; padding: 10px 11px; border: 1px solid var(--line); border-radius: 0; background: #0f1b20; color: var(--ink); font: inherit; font-size: 12px; }
+.manual-dialog textarea { resize: vertical; line-height: 1.5; }
+.manual-dialog .action-dialog-actions { flex-wrap: wrap; }
+.manual-dialog [hidden] { display: none; }
 .info-strip { display: flex; gap: 10px; margin-top: 14px; padding: 13px 15px; border: 1px solid var(--line); background: #19292f; color: var(--ink-soft); }
 .info-strip span { color: var(--accent); font: 19px "Cascadia Mono", Consolas, monospace; }
 .info-strip p { margin: 0; font-size: 11px; line-height: 1.6; }
@@ -349,11 +356,15 @@ tbody tr:hover { background: #223238; }
 .detail-score span { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
 .detail-heading { margin: 23px 0 10px; font: 700 19px "Segoe UI Variable", "Segoe UI", Arial, sans-serif; }
 .check-row { display: flex; gap: 11px; padding: 12px 1px; border-top: 1px solid var(--line); }
+.check-content { min-width: 0; flex: 1; }
 .check-row:last-of-type { border-bottom: 1px solid var(--line); }
 .check-icon { width: 24px; height: 24px; flex: 0 0 24px; font-size: 13px; }
 .check-row strong { display: block; margin-bottom: 4px; color: var(--ink); font-size: 12px; }
 .check-status.notice { display: inline-block; margin: 0 0 5px; padding: 2px 6px; color: var(--amber); background: var(--amber-bg); font: 700 9px "Cascadia Mono", Consolas, monospace; }
 .check-row p { margin: 0; color: var(--ink-soft); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line; }
+.manual-badge { display: inline-block; margin-left: 5px; color: var(--accent); font: 700 9px "Cascadia Mono", Consolas, monospace; letter-spacing: .02em; }
+.check-auto { display: block; margin-top: 7px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.check-edit { margin-top: 7px; padding: 0; font-size: 10px; }
 .screenshot { display: block; width: 100%; border: 1px solid var(--line); }
 .drawer-note { color: var(--muted); font-size: 10px; line-height: 1.6; }
 .detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 17px; }

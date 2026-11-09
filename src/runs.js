@@ -1,3 +1,5 @@
+const { applyManualChecks } = require('./manual-checks');
+
 function createRunManager({ getState, save, id, scanSite, isExcluded, removeScreenshot, logger = console }) {
   let active = null;
   let shuttingDown = false;
@@ -48,7 +50,7 @@ function createRunManager({ getState, save, id, scanSite, isExcluded, removeScre
         control.abort = null;
       }
 
-      site.result = nextResult;
+      site.result = applyManualChecks(site, nextResult);
       site.status = nextResult.status === 'complete' ? 'complete' : 'error';
       processed.add(siteId);
       record.processedIds = [...processed];

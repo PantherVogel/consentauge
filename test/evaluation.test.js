@@ -96,7 +96,7 @@ test('bekannte Marketing-Skripte werden als Skriptabrufe und nicht als Tracking-
   assert.match(tracker.evidence, /Klaviyo — Skript geladen/);
   assert.match(tracker.evidence, /ABlyft — Skript geladen/);
   assert.doesNotMatch(tracker.evidence, /https?:\/\//);
-  assert.match(tracker.evidence, /keinen gesendeten Tracking-Event/);
+  assert.match(tracker.evidence, /Event nicht belegt/);
 });
 
 test('Unbekannte externe Hosts ergeben eine manuelle Prüfung statt eines grünen Tracker-Befunds', () => {
@@ -106,12 +106,14 @@ test('Unbekannte externe Hosts ergeben eine manuelle Prüfung statt eines grüne
     initialRequests: requests, legalViews: {}, interaction: false });
   const tracker = checks.find(item => item.id === 'trackers');
   assert.equal(tracker.status, 'unknown');
-  assert.match(tracker.evidence, /1 weitere externe Verbindung ohne eindeutige Dienstzuordnung/);
+  assert.match(tracker.evidence, /Vor Zustimmung nicht eindeutig/);
+  assert.match(tracker.evidence, /Unbekannter Dienst \(fonts.googleapis.com\)/);
 });
 
 test('Bot-Schutz wird als blockierter Scan statt als CMP-Verstoß erkannt', () => {
   assert.match(challengeReason({ banner: false, pageTitle: 'Human Verification' }, 200), /Zugriffsschutz/);
   assert.match(challengeReason({ banner: false, pageText: 'Lassen Sie uns prüfen, ob Sie ein Mensch sind' }, 200), /CAPTCHA/);
+  assert.match(challengeReason({ banner: false, pageText: 'Wir prüfen, ob Ihre Verbindung zu GALERIA.de sicher ist.' }, 200), /Zugriffsschutz/);
   assert.equal(challengeReason({ banner: true, pageTitle: 'Human Verification' }, 200), '');
 });
 
@@ -219,4 +221,23 @@ test('CMP und Tag-Manager werden ausgewiesen, aber ohne Tracking-Signal nicht ro
   assert.match(tracker.evidence, /Google Tag Manager — Tag-Manager geladen/);
   assert.equal((tracker.evidence.match(/Cookiebot \(Usercentrics\)/g) || []).length, 1);
   assert.doesNotMatch(tracker.evidence, /https?:\/\//);
+});
+
+test('CMP-Verbindungen bleiben informative Dienste; Werbeanfrage nach Ablehnen ist auffällig', () => {
+  const snapshot = { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://galeria.de/' };
+  const initial = ['https://web.cmp.usercentrics.eu/ui.js', 'https://cdn.cookielaw.org/consent/abc.js'];
+  const withoutAds = evaluateChecks({ snapshot, initialRequests: initial, rejectedRequests: [], legalViews: {}, interaction: true })
+    .find(check => check.id === 'trackers');
+  assert.equal(withoutAds.status, 'pass');
+  assert.match(withoutAds.evidence, /Usercentrics — Consent-Verwaltung/);
+  assert.match(withoutAds.evidence, /OneTrust — Consent-Verwaltung/);
+  assert.match(withoutAds.evidence, /nicht als Auffälligkeit bewertet/);
+
+  const afterReject = evaluateChecks({ snapshot, initialRequests: initial,
+    rejectedRequests: ['https://securepubads.g.doubleclick.net/gampad/ads?iu=123'], legalViews: {}, interaction: true })
+    .find(check => check.id === 'trackers');
+  assert.equal(afterReject.status, 'fail');
+  assert.match(afterReject.evidence, /Nach Ablehnen auffällig/);
+  assert.match(afterReject.evidence, /Google Ad Manager — Werbeanfrage nach Ablehnung/);
+  assert.doesNotMatch(afterReject.evidence, /https?:\/\//);
 });
