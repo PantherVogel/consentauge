@@ -483,7 +483,8 @@ const WITHDRAW_SCRIPT = `(async () => {
     return hit;
   }
   const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 8 && r.height > 8 && s.display !== 'none' && s.visibility !== 'hidden' && !el.closest('[inert],[aria-hidden="true"]'); };
-  const candidates = all(document).filter(el => el.matches('a,button,[role="button"]')).filter(visible).map(el => ({ el, text: (el.getAttribute('aria-label') || el.title || el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 140) })).filter(x => pattern.test(x.text) || x.el.matches('a[href*="CCM.openWidget" i]'));
+  const candidates = all(document).filter(el => el.matches('a,button,[role="button"]')).filter(visible).map(el => ({ el, text: (el.getAttribute('aria-label') || el.title || el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 140) })).filter(x => pattern.test(x.text) || x.el.matches('a[href*="CCM.openWidget" i]') ||
+    /^cookies?$/i.test(x.text) && !!x.el.closest('footer,[role="contentinfo"],#footer,.footer'));
   if (!candidates.length) return null;
   let fallback = null;
   for (const target of candidates) {
@@ -791,6 +792,13 @@ function persistedConsent(before, after, reloaded) {
 }
 async function reopenConsent(cdp, signal) {
   let control = await evaluate(cdp, WITHDRAW_SCRIPT);
+  if (!control) {
+    await evaluate(cdp, 'window.scrollTo(0, 0)');
+    try { await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 900, y: 600, deltaX: 0, deltaY: 4000 }, 4000); }
+    catch { await evaluate(cdp, 'window.scrollTo(0, document.documentElement.scrollHeight)'); }
+    await delay(750, undefined, { signal });
+    control = await evaluate(cdp, WITHDRAW_SCRIPT);
+  }
   if (!control) return { worked: false, evidence: 'Kein Widerrufslink oder Sticky-Button gefunden.' };
   if (!control.clickable && control.obstructionClose && await clickRect(cdp, control.obstructionClose)) {
     await delay(300, undefined, { signal });
@@ -800,10 +808,19 @@ async function reopenConsent(cdp, signal) {
   if (!control.clickable) return { worked: null, evidence: `„${control.text}“ ist im Test-Browser nicht frei anklickbar.` };
   const clicked = await clickRect(cdp, control.rect);
   if (clicked !== true) return { worked: null, evidence: `„${control.text}“ konnte im Test-Browser nicht geöffnet werden.` };
-  await delay(650, undefined, { signal });
-  const reopened = await inspect(cdp);
-  const openedSettings = await evaluate(cdp, SETTINGS_SCRIPT);
-  const worked = reopened.banner || (openedSettings?.controls?.length || 0) > (priorSettings?.controls?.length || 0);
+  let worked = false;
+  for (let attempt = 0; attempt < 5 && !worked; attempt++) {
+    await delay(attempt ? 450 : 750, undefined, { signal });
+    const reopened = await inspect(cdp);
+    const openedSettings = await evaluate(cdp, SETTINGS_SCRIPT);
+    worked = reopened.banner || (openedSettings?.controls?.length || 0) > (priorSettings?.controls?.length || 0);
+  }
+  if (!worked && await clickVisibleControl(cdp, control)) {
+    await delay(650, undefined, { signal });
+    const reopened = await inspect(cdp);
+    const openedSettings = await evaluate(cdp, SETTINGS_SCRIPT);
+    worked = reopened.banner || (openedSettings?.controls?.length || 0) > (priorSettings?.controls?.length || 0);
+  }
   return { worked, evidence: `„${control.text}“ ${worked ? 'öffnet die Consent-Einstellungen.' : 'öffnet keine erkennbaren Consent-Einstellungen.'}` };
 }
 async function clickRect(cdp, rect) {
@@ -888,7 +905,7 @@ async function actionTest(cdp, url, key, signal) {
   const stored = persistedConsent(stateBefore, stateAfter, stateReloaded);
   if (stored) return { worked: true, reason: 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.', postRequests: requestsAfterReject };
   const reopened = await reopenConsent(cdp, signal);
-  return { worked: true, reason: reopened.worked ? 'Banner verschwindet; der Sticky-Button öffnet die CMP nach dem Neuladen.' : 'Banner verschwindet; die Speicherung war nicht verifizierbar.', postRequests: requestsAfterReject };
+  return { worked: true, reason: reopened.worked ? 'Banner verschwindet; die Consent-Einstellungen lassen sich nach dem Neuladen erneut öffnen.' : 'Banner verschwindet; die Speicherung war nicht verifizierbar.', postRequests: requestsAfterReject };
 }
 
 function evaluateChecks({ snapshot, initialRequests, rejectedRequests = [], settings, settingsOpenedVia, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction }) {
@@ -1079,7 +1096,7 @@ async function scanSite(url, { interaction = true, signal } = {}) {
               const stored = persistedConsent(stateBefore, stateAfter, stateReloaded);
               stage = 'Widerruf prüfen';
               withdrawal = immediateWithdrawal.worked ? immediateWithdrawal : await reopenConsent(cdp, signal);
-              accept = { worked: true, reason: stored ? 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.' : withdrawal.worked ? 'Banner verschwindet; der Sticky-Button öffnet die CMP nach dem Neuladen.' : 'Banner verschwindet; die Speicherung war nicht verifizierbar.' };
+              accept = { worked: true, reason: stored ? 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.' : withdrawal.worked ? 'Banner verschwindet; die Consent-Einstellungen lassen sich nach dem Neuladen erneut öffnen.' : 'Banner verschwindet; die Speicherung war nicht verifizierbar.' };
             }
           }
         }

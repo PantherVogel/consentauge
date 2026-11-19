@@ -362,6 +362,13 @@ tbody tr:hover { background: #223238; }
 .check-row strong { display: block; margin-bottom: 4px; color: var(--ink); font-size: 12px; }
 .check-status.notice { display: inline-block; margin: 0 0 5px; padding: 2px 6px; color: var(--amber); background: var(--amber-bg); font: 700 9px "Cascadia Mono", Consolas, monospace; }
 .check-row p { margin: 0; color: var(--ink-soft); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line; }
+.tracking-evidence { margin-top: 5px; color: var(--ink-soft); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
+.tracking-subhead { margin: 12px 0 5px; padding: 5px 8px; border-left: 3px solid var(--line); background: #ffffff09; color: var(--ink); font-size: 10px; font-weight: 700; }
+.tracking-subhead:first-child { margin-top: 2px; }
+.tracking-subhead.fail { border-color: var(--red); background: var(--red-bg); }
+.tracking-subhead.unknown { border-color: var(--amber); background: var(--amber-bg); }
+.tracking-subhead.info { border-color: var(--accent); }
+.tracking-line { padding-left: 9px; }
 .manual-badge { display: inline-block; margin-left: 5px; color: var(--accent); font: 700 9px "Cascadia Mono", Consolas, monospace; letter-spacing: .02em; }
 .check-auto { display: block; margin-top: 7px; color: var(--muted); font-size: 10px; line-height: 1.5; }
 .check-edit { margin-top: 7px; padding: 0; font-size: 10px; }

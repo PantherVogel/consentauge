@@ -33,6 +33,30 @@ test('lokaler Browser-Scan prüft Interaktion und Rechtstexte', { skip: !browser
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 
+test('nach Zustimmung öffnet ein Footer-Link Cookies die CMP', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
+  const page = `<!doctype html><html lang="de"><head><title>Footer Cookies</title><style>
+    body{min-height:2400px;font:14px Arial}footer{position:absolute;top:2300px}
+    #cookie-banner{position:fixed;inset:20% 25%;background:#fff;padding:24px;z-index:10;box-shadow:0 0 0 100vmax #0008}
+    button{padding:12px;margin:8px}
+  </style></head><body><main><h1>Beispiel</h1></main><footer id="site-footer"><a id="withdraw" href="#cookie-banner">Cookies</a></footer>
+    <div id="cookie-banner" role="dialog"><h2>Cookie-Einwilligung</h2><p>Bitte entscheide über Cookies und Dienste.</p>
+      <button id="accept">Alle akzeptieren</button><button id="reject">Alle ablehnen</button></div><script>
+    const banner=document.querySelector('#cookie-banner');
+    function update(){banner.style.display=localStorage.getItem('choice')?'none':'block'}
+    document.querySelector('#accept').onclick=()=>{localStorage.setItem('choice','accept');update()};
+    document.querySelector('#reject').onclick=()=>{localStorage.setItem('choice','reject');update()};
+    document.querySelector('#withdraw').onclick=event=>{event.preventDefault();banner.style.display='block'};update();
+  </script></body></html>`;
+  const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(page); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
+    const withdrawal = result.checks.find(check => check.id === 'withdrawal');
+    assert.equal(withdrawal.status, 'pass', withdrawal.evidence);
+    assert.match(withdrawal.evidence, /Cookies.*öffnet die Consent-Einstellungen/);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
 test('Designvergleich verwendet die großen Entscheidungsbuttons statt gleichnamiger Textlinks', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 45000 }, async () => {
   const page = `<!doctype html><html lang="de"><head><title>Button-Auswahl</title><style>
     .cookie-banner{position:fixed;inset:15% 25%;background:#f3f3f3;padding:24px}

@@ -154,6 +154,16 @@ function render() {
   renderOverview(); renderTable(); renderExclusions(); renderSource(); renderCompanyJob();
   if (activeDetail) { const site = state.sites.find(s => s.id === activeDetail); if (site) renderDetail(site); else closeDrawer(); }
 }
+function renderEvidence(check) {
+  const evidence = String(check.evidence || '');
+  if (check.id !== 'trackers' || !/^(?:Vor Zustimmung|Nach Ablehnen) /m.test(evidence)) return `<p>${esc(evidence)}</p>`;
+  const lines = evidence.split('\n');
+  return `<div class="tracking-evidence">${lines.map(line => {
+    const heading = line.match(/^(Vor Zustimmung|Nach Ablehnen) (auffällig|nicht eindeutig|technisch beobachtet, nicht als Auffälligkeit bewertet):$/);
+    if (heading) return `<div class="tracking-subhead ${heading[2] === 'auffällig' ? 'fail' : heading[2] === 'nicht eindeutig' ? 'unknown' : 'info'}">${esc(line.slice(0, -1))}</div>`;
+    return `<div class="tracking-line">${esc(line)}</div>`;
+  }).join('')}</div>`;
+}
 function renderDetail(site) {
   $('#detailTitle').textContent = site.name || host(site.url);
   const result = site.result;
@@ -166,7 +176,7 @@ function renderDetail(site) {
     ${(site.companyNames || []).length ? `<div class="company-link-list"><span>ZUGEORDNETE UNTERNEHMEN</span><strong>${esc(site.companyNames.join(' · '))}</strong></div>` : ''}
     <div class="detail-meta"><div><span>BRANCHE</span><strong>${esc(site.industry || 'Unbekannt')}</strong></div><div><span>MITARBEITER</span><strong>${esc(site.size || 'Unbekannt')}</strong></div><div><span>UMSATZ</span><strong>${esc(site.revenue || 'Unbekannt')}</strong></div><div><span>QUELLE</span><strong>${esc(site.source || 'Import')}</strong></div></div>
     ${['error','blocked'].includes(result?.status) ? `<div class="inline-notice error" style="margin:16px 0">${esc(result.error)}</div>` : ''}
-    ${checks.length ? `<div class="detail-score"><div class="score-circle ${failed ? 'bad' : notices ? 'notice' : unknown ? 'unknown' : ''}">${unknown === checks.length ? '?' : `${passed}/9`}</div><div><strong>${passed} erfüllt · ${failed} auffällig · ${notices} Gestaltungshinweis${notices === 1 ? '' : 'e'} · ${unknown} unklar</strong><span>Geprüft am ${shortDate(result.checkedAt)}</span></div></div><h3 class="detail-heading">Kriterien im Detail</h3>${checks.map(c => `<div class="check-row"><div class="check-icon ${esc(c.status)}">${c.status === 'pass' ? '✓' : c.status === 'fail' ? '×' : c.status === 'notice' ? '!' : '·'}</div><div class="check-content"><strong>${esc(c.label)}${c.manual ? ' <span class="manual-badge">MANUELL BESTÄTIGT</span>' : ''}</strong>${c.status === 'notice' ? '<span class="check-status notice">Gestaltungshinweis</span>' : ''}<p>${esc(c.evidence)}</p>${c.manual ? `<small class="check-auto">Automatisch: ${esc(c.automaticStatus || 'unbekannt')} · ${esc(c.automaticEvidence || '')}</small>` : ''}<button class="text-button check-edit" data-manual-check="${esc(c.id)}" data-site="${esc(site.id)}">${c.manual ? 'Befund bearbeiten' : 'Befund manuell korrigieren'} →</button></div></div>`).join('')}` : '<p class="drawer-note">Diese Webseite wurde noch nicht erfolgreich geprüft.</p>'}
+    ${checks.length ? `<div class="detail-score"><div class="score-circle ${failed ? 'bad' : notices ? 'notice' : unknown ? 'unknown' : ''}">${unknown === checks.length ? '?' : `${passed}/9`}</div><div><strong>${passed} erfüllt · ${failed} auffällig · ${notices} Gestaltungshinweis${notices === 1 ? '' : 'e'} · ${unknown} unklar</strong><span>Geprüft am ${shortDate(result.checkedAt)}</span></div></div><h3 class="detail-heading">Kriterien im Detail</h3>${checks.map(c => `<div class="check-row"><div class="check-icon ${esc(c.status)}">${c.status === 'pass' ? '✓' : c.status === 'fail' ? '×' : c.status === 'notice' ? '!' : '·'}</div><div class="check-content"><strong>${esc(c.label)}${c.manual ? ' <span class="manual-badge">MANUELL BESTÄTIGT</span>' : ''}</strong>${c.status === 'notice' ? '<span class="check-status notice">Gestaltungshinweis</span>' : ''}${renderEvidence(c)}${c.manual ? `<small class="check-auto">Automatisch: ${esc(c.automaticStatus || 'unbekannt')} · ${esc(c.automaticEvidence || '')}</small>` : ''}<button class="text-button check-edit" data-manual-check="${esc(c.id)}" data-site="${esc(site.id)}">${c.manual ? 'Befund bearbeiten' : 'Befund manuell korrigieren'} →</button></div></div>`).join('')}` : '<p class="drawer-note">Diese Webseite wurde noch nicht erfolgreich geprüft.</p>'}
     ${result?.screenshot ? `<h3 class="detail-heading">Screenshot beim Laden</h3><img class="screenshot" src="/api/screenshots/${esc(result.screenshot)}" alt="Screenshot von ${esc(host(site.url))}">` : ''}
     ${result?.bannerText ? `<h3 class="detail-heading">Erkannter Banner-Text</h3><p class="drawer-note">${esc(result.bannerText)}</p>` : ''}
     <p class="drawer-note">Automatische technische Vorprüfung. Bei geschlossenen Shadow Roots, CMP-Frames und unbekannten Trackern ist eine manuelle Nachprüfung sinnvoll.</p>
