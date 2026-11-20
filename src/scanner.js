@@ -174,9 +174,9 @@ const INSPECT_SCRIPT = `(() => {
     if (depth < 2) for (const el of items) if (el.shadowRoot) items.push(...all(el.shadowRoot, depth + 1));
     return items;
   }
-  function visible(el) {
+  function visible(el, minHeight = 12) {
     const r = el.getBoundingClientRect(), s = getComputedStyle(el);
-    return r.width > 12 && r.height > 12 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) > .05 && !el.closest('[inert],[aria-hidden="true"]');
+    return r.width > 12 && r.height > minHeight && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) > .05 && !el.closest('[inert],[aria-hidden="true"]');
   }
   function deepHit(x, y) {
     let hit = document.elementFromPoint(x, y);
@@ -188,7 +188,7 @@ const INSPECT_SCRIPT = `(() => {
   for (const el of all(document).filter(x => x.tagName === 'A' && /^https?:/i.test(x.href || ''))) {
     const label = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim();
     const kind = /impressum|imprint|legal notice|anbieterkennzeichnung/i.test(label + ' ' + el.href) ? 'imprint' : /datenschutz|privacy policy|privacy notice|privacy statement/i.test(label + ' ' + el.href) ? 'privacy' : null;
-    if (!kind || !visible(el)) continue;
+    if (!kind || !visible(el, 8)) continue;
     el.scrollIntoView({ block: 'center', inline: 'nearest' });
     const r = el.getBoundingClientRect(), x = Math.max(1, Math.min(innerWidth - 1, r.x + r.width / 2)), y = Math.max(1, Math.min(innerHeight - 1, r.y + r.height / 2));
     const hit = deepHit(x, y);
@@ -251,7 +251,7 @@ const INSPECT_SCRIPT = `(() => {
     const rect = el.getBoundingClientRect();
     return Math.min(1, rect.width * rect.height / viewportArea);
   }));
-  const bannerLegalLinks = all(best.el).filter(x => x.tagName === 'A' && /^https?:/i.test(x.href || '') && visible(x)).map(el => {
+  const bannerLegalLinks = all(best.el).filter(x => x.tagName === 'A' && /^https?:/i.test(x.href || '') && visible(x, 8)).map(el => {
     const text = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim();
     const kind = /impressum|imprint|legal notice|anbieterkennzeichnung/i.test(text + ' ' + el.href) ? 'imprint' : /datenschutz|privacy policy|privacy notice|privacy statement/i.test(text + ' ' + el.href) ? 'privacy' : null;
     const r = el.getBoundingClientRect(), hit = deepHit(r.x + r.width / 2, r.y + r.height / 2);
@@ -738,6 +738,7 @@ async function evaluate(cdp, expression) {
 }
 async function inspectAfterPageInteraction(cdp, signal) {
   let snapshot;
+  let scrollInteractionFailed = false;
   for (let attempt = 0; attempt < 3; attempt++) {
     snapshot = await inspect(cdp);
     if (snapshot.banner) return snapshot;
@@ -748,7 +749,16 @@ async function inspectAfterPageInteraction(cdp, signal) {
     for (let step = 0; step < 3; step++) {
       try { await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 900, y: 600, deltaX: 0, deltaY: 550 }, 6000); }
       catch (error) {
-        if (/Input\.dispatchMouseEvent: Zeitüberschreitung/.test(error.message)) return { ...snapshot, scrollInteractionFailed: true };
+        if (/Input\.dispatchMouseEvent: Zeitüberschreitung/.test(error.message)) {
+          scrollInteractionFailed = true;
+          snapshot = await inspect(cdp);
+          if (snapshot.banner) return snapshot;
+          await evaluate(cdp, 'window.scrollBy(0, Math.round(innerHeight * 0.7))');
+          await delay(950, undefined, { signal });
+          snapshot = await inspect(cdp);
+          if (snapshot.banner) return { ...snapshot, triggeredByScroll: true };
+          break;
+        }
         throw error;
       }
       await delay(950, undefined, { signal });
@@ -763,7 +773,7 @@ async function inspectAfterPageInteraction(cdp, signal) {
     await delay(1100, undefined, { signal });
     snapshot = await inspect(cdp);
   }
-  return snapshot;
+  return scrollInteractionFailed ? { ...snapshot, scrollInteractionFailed: true } : snapshot;
 }
 async function consentState(cdp, url) {
   const pattern = /cookie|consent|privacy|choice|opt[-_]?|cmp|didomi|onetrust|usercentrics|euconsent|tcf/i;
@@ -1128,4 +1138,4 @@ async function scanSite(url, { interaction = true, signal } = {}) {
   finally { await session.stop(); }
 }
 
-module.exports = { scanSite, browserPath, evaluateChecks, firedRequest, trackingEndpoints, trackingScriptLoads, advertisingEndpoints, thirdPartyHosts, challengeReason, scripts: { inspect: INSPECT_SCRIPT, settings: SETTINGS_SCRIPT, disclosure: DISCLOSURE_SCRIPT, withdrawal: WITHDRAW_SCRIPT } };
+module.exports = { scanSite, browserPath, evaluateChecks, inspectAfterPageInteraction, firedRequest, trackingEndpoints, trackingScriptLoads, advertisingEndpoints, thirdPartyHosts, challengeReason, scripts: { inspect: INSPECT_SCRIPT, settings: SETTINGS_SCRIPT, disclosure: DISCLOSURE_SCRIPT, withdrawal: WITHDRAW_SCRIPT } };

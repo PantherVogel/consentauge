@@ -1,6 +1,20 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { evaluateChecks, firedRequest, trackingEndpoints, trackingScriptLoads, advertisingEndpoints, thirdPartyHosts, challengeReason, scripts } = require('../src/scanner');
+const { evaluateChecks, inspectAfterPageInteraction, firedRequest, trackingEndpoints, trackingScriptLoads, advertisingEndpoints, thirdPartyHosts, challengeReason, scripts } = require('../src/scanner');
+
+test('spät geladener Banner wird nach einem Scroll-Zeitlimit erneut erkannt', { timeout: 10000 }, async () => {
+  let inspections = 0;
+  const cdp = { send: async (method, params) => {
+    if (method === 'Input.dispatchMouseEvent') throw new Error('Input.dispatchMouseEvent: Zeitüberschreitung');
+    if (params.expression === scripts.inspect) return { result: { value: ++inspections > 3 ? { banner: true, element: { tag: 'DIV' } } : { banner: false } } };
+    if (params.expression === 'document.documentElement.scrollHeight > innerHeight + 150') return { result: { value: true } };
+    throw new Error(`Unerwartete Browser-Aktion: ${params.expression}`);
+  } };
+  const snapshot = await inspectAfterPageInteraction(cdp);
+  assert.equal(snapshot.banner, true);
+  assert.equal(snapshot.scrollInteractionFailed, undefined);
+  assert.equal(inspections, 4);
+});
 
 test('Browser-Skripte sind syntaktisch gültig', () => {
   for (const script of Object.values(scripts)) assert.doesNotThrow(() => new Function(script));
