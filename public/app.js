@@ -8,6 +8,8 @@ let activeDetail = null;
 let busy = false;
 let companyBusy = false;
 let suggestionsBusy = false;
+let aiSettingsInitialized = false;
+let aiScanInitialized = false;
 let toastTimer;
 
 function esc(value) { return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
@@ -28,7 +30,7 @@ function go(view) {
   currentView = view;
   $$('.view').forEach(el => el.classList.toggle('active', el.id === `view-${view}`));
   $$('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.view === view));
-  $('#crumb').textContent = { overview: 'Übersicht', sites: 'Webseiten', discover: 'Webseiten finden', exclusions: 'Negativliste' }[view];
+  $('#crumb').textContent = { overview: 'Übersicht', sites: 'Webseiten', discover: 'Webseiten finden', exclusions: 'Negativliste', ai: 'KI-Prüfung' }[view];
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 function siteStatus(site) {
@@ -84,7 +86,7 @@ function renderTable() {
     const status = siteStatus(site);
     const name = site.name || host(site.url);
     const subtitle = [host(site.url), ...(site.companyNames || [])].join(' · ');
-    return `<tr><td class="select-cell"><input type="checkbox" data-select="${esc(site.id)}" ${selected.has(site.id) ? 'checked' : ''} aria-label="${esc(name)} auswählen"></td><td><div class="site-cell"><div class="site-avatar">${esc(host(site.url).charAt(0).toUpperCase())}</div><div class="site-main"><strong>${esc(name)}</strong><span title="${esc(subtitle)}">${esc(subtitle)}</span></div></div></td><td class="industry-cell" title="${esc(site.industry || 'Unbekannt')}">${esc(site.industry || 'Unbekannt')}</td><td><span class="status-pill ${status}">${statusLabel(status)}</span></td>${resultCells(site)}<td>${shortDate(site.result?.checkedAt)}</td><td><div class="row-actions"><button class="icon-button" data-detail="${esc(site.id)}" title="Details ansehen">›</button><button class="icon-button" data-delete="${esc(site.id)}" title="Entfernen" style="font-size:15px">×</button></div></td></tr>`;
+    return `<tr><td class="select-cell"><input type="checkbox" data-select="${esc(site.id)}" ${selected.has(site.id) ? 'checked' : ''} aria-label="${esc(name)} auswählen"></td><td><div class="site-cell"><div class="site-avatar">${esc(host(site.url).charAt(0).toUpperCase())}</div><div class="site-main"><strong>${esc(name)}</strong><span title="${esc(subtitle)}">${esc(subtitle)}</span></div></div></td><td class="industry-cell" title="${esc(site.industry || 'Unbekannt')}">${esc(site.industry || 'Unbekannt')}</td><td><span class="status-pill ${status}">${statusLabel(status)}</span>${site.result?.aiReview?.status === 'complete' ? '<span class="ai-table-badge">+ KI</span>' : ''}</td>${resultCells(site)}<td>${shortDate(site.result?.checkedAt)}</td><td><div class="row-actions"><button class="icon-button" data-detail="${esc(site.id)}" title="Details ansehen">›</button><button class="icon-button" data-delete="${esc(site.id)}" title="Entfernen" style="font-size:15px">×</button></div></td></tr>`;
   }).join('');
 }
 function renderOverview() {
@@ -152,7 +154,90 @@ function renderSource() {
 }
 function render() {
   renderOverview(); renderTable(); renderExclusions(); renderSource(); renderCompanyJob();
+  renderAiStatus();
+  if (!aiSettingsInitialized && state.ai) { aiSettingsInitialized = true; initAiSettings(); }
   if (activeDetail) { const site = state.sites.find(s => s.id === activeDetail); if (site) renderDetail(site); else closeDrawer(); }
+}
+function aiReady() { return !!(state.ai?.provider && state.ai?.model && state.ai.connected?.[state.ai.provider]); }
+function renderAiStatus() {
+  const ready = aiReady();
+  const toggle = $('#aiScanToggle');
+  toggle.disabled = !ready;
+  if (!aiScanInitialized) { toggle.checked = ready && state.ai.enabled; aiScanInitialized = true; }
+  if (!ready) toggle.checked = false;
+  $('#aiStateBadge').textContent = ready ? (state.ai.enabled ? 'EINSATZBEREIT / AKTIV' : 'EINSATZBEREIT / OPTIONAL') : 'NICHT EINGERICHTET';
+}
+function setAiNotice(message, error = false) {
+  const el = $('#aiNotice');
+  el.textContent = message; el.classList.remove('hidden'); el.classList.toggle('error', error);
+}
+function showAiModels(models, selected = '') {
+  const select = $('#aiModel');
+  select.innerHTML = models.length ? `<option value="">Modell auswählen</option>${models.map(item => `<option value="${esc(item.id)}">${esc(item.label)}</option>`).join('')}` : '<option value="">Erst Anbieter verbinden</option>';
+  select.disabled = !models.length;
+  if (models.some(item => item.id === selected)) select.value = selected;
+}
+async function loadAiModels(provider = $('#aiProvider').value) {
+  const connected = state.ai?.connected?.[provider];
+  $('#aiConnection').textContent = connected ? 'Zugang hinterlegt. Der Schlüssel wird hier nicht angezeigt.' : 'Noch kein Zugang für diesen Anbieter hinterlegt.';
+  $('#aiDisconnect').disabled = !connected;
+  $('#aiReloadModels').disabled = !connected;
+  if (!connected) { showAiModels([]); return; }
+  $('#aiModel').disabled = true;
+  try {
+    const response = await fetch(`/api/ai/models?provider=${encodeURIComponent(provider)}`);
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Modelle konnten nicht geladen werden.');
+    if ($('#aiProvider').value !== provider) return;
+    showAiModels(result.models, state.ai.provider === provider ? state.ai.model : '');
+  } catch (error) { showAiModels([]); setAiNotice(error.message, true); }
+}
+function initAiSettings() {
+  $('#aiProvider').innerHTML = state.ai.providers.map(item => `<option value="${esc(item.id)}">${esc(item.label)}</option>`).join('');
+  $('#aiProvider').value = state.ai.provider || 'openai';
+  $('#aiDefault').checked = !!state.ai.enabled;
+  loadAiModels();
+}
+async function connectAi() {
+  const button = $('#aiConnect'); button.disabled = true;
+  try {
+    const provider = $('#aiProvider').value;
+    const result = await api('/api/ai/connect', { provider, apiKey: $('#aiKey').value });
+    $('#aiKey').value = '';
+    state.ai = result.ai;
+    $('#aiScanToggle').checked = aiReady() && state.ai.enabled;
+    showAiModels(result.models, state.ai.provider === provider ? state.ai.model : '');
+    $('#aiConnection').textContent = 'Zugang verbunden. Wähle jetzt ein Modell und speichere die Auswahl.';
+    $('#aiDisconnect').disabled = false; $('#aiReloadModels').disabled = false;
+    setAiNotice('Verbindung hergestellt. Das Modell ist jetzt auswählbar.');
+    renderAiStatus();
+  } catch (error) { setAiNotice(error.message, true); }
+  finally { button.disabled = false; }
+}
+async function saveAiSettings() {
+  try {
+    const result = await api('/api/ai/settings', { provider: $('#aiProvider').value, model: $('#aiModel').value, enabled: $('#aiDefault').checked });
+    state.ai = result.ai;
+    $('#aiScanToggle').checked = state.ai.enabled;
+    renderAiStatus();
+    setAiNotice(state.ai.enabled ? 'KI-Prüfung ist für neue Scans aktiviert.' : 'Modell gespeichert. Du kannst die KI bei einzelnen Scans zuschalten.');
+    toast('KI-Einstellungen gespeichert.');
+  } catch (error) { setAiNotice(error.message, true); }
+}
+async function disconnectAi() {
+  try {
+    const provider = $('#aiProvider').value;
+    const result = await api('/api/ai/disconnect', { provider });
+    state.ai = result.ai;
+    $('#aiKey').value = '';
+    $('#aiDefault').checked = !!state.ai.enabled;
+    $('#aiScanToggle').checked = false;
+    showAiModels([]);
+    renderAiStatus();
+    $('#aiConnection').textContent = 'Zugang entfernt.';
+    $('#aiDisconnect').disabled = true; $('#aiReloadModels').disabled = true;
+    setAiNotice('Zugang entfernt. Bestehende Prüfergebnisse bleiben erhalten.');
+  } catch (error) { setAiNotice(error.message, true); }
 }
 function renderEvidence(check) {
   const evidence = String(check.evidence || '');
@@ -163,6 +248,12 @@ function renderEvidence(check) {
     if (heading) return `<div class="tracking-subhead ${heading[2] === 'auffällig' ? 'fail' : heading[2] === 'nicht eindeutig' ? 'unknown' : 'info'}">${esc(line.slice(0, -1))}</div>`;
     return `<div class="tracking-line">${esc(line)}</div>`;
   }).join('')}</div>`;
+}
+function renderAiFinding(check, review) {
+  const finding = review?.status === 'complete' ? review.findings?.find(item => item.id === check.id) : null;
+  if (!finding) return '';
+  const label = { pass: 'Erfüllt', fail: 'Nicht erfüllt', notice: 'Hinweis', unknown: 'Unklar' }[finding.status];
+  return `<div class="ai-finding ${esc(finding.status)}"><span>KI-EINSCHÄTZUNG · ${label}</span><p>${esc(finding.evidence)}</p></div>`;
 }
 function renderDetail(site) {
   $('#detailTitle').textContent = site.name || host(site.url);
@@ -176,7 +267,7 @@ function renderDetail(site) {
     ${(site.companyNames || []).length ? `<div class="company-link-list"><span>ZUGEORDNETE UNTERNEHMEN</span><strong>${esc(site.companyNames.join(' · '))}</strong></div>` : ''}
     <div class="detail-meta"><div><span>BRANCHE</span><strong>${esc(site.industry || 'Unbekannt')}</strong></div><div><span>MITARBEITER</span><strong>${esc(site.size || 'Unbekannt')}</strong></div><div><span>UMSATZ</span><strong>${esc(site.revenue || 'Unbekannt')}</strong></div><div><span>QUELLE</span><strong>${esc(site.source || 'Import')}</strong></div></div>
     ${['error','blocked'].includes(result?.status) ? `<div class="inline-notice error" style="margin:16px 0">${esc(result.error)}</div>` : ''}
-    ${checks.length ? `<div class="detail-score"><div class="score-circle ${failed ? 'bad' : notices ? 'notice' : unknown ? 'unknown' : ''}">${unknown === checks.length ? '?' : `${passed}/9`}</div><div><strong>${passed} erfüllt · ${failed} auffällig · ${notices} Gestaltungshinweis${notices === 1 ? '' : 'e'} · ${unknown} unklar</strong><span>Geprüft am ${shortDate(result.checkedAt)}</span></div></div><h3 class="detail-heading">Kriterien im Detail</h3>${checks.map(c => `<div class="check-row"><div class="check-icon ${esc(c.status)}">${c.status === 'pass' ? '✓' : c.status === 'fail' ? '×' : c.status === 'notice' ? '!' : '·'}</div><div class="check-content"><strong>${esc(c.label)}${c.manual ? ' <span class="manual-badge">MANUELL BESTÄTIGT</span>' : ''}</strong>${c.status === 'notice' ? '<span class="check-status notice">Gestaltungshinweis</span>' : ''}${renderEvidence(c)}${c.manual ? `<small class="check-auto">Automatisch: ${esc(c.automaticStatus || 'unbekannt')} · ${esc(c.automaticEvidence || '')}</small>` : ''}<button class="text-button check-edit" data-manual-check="${esc(c.id)}" data-site="${esc(site.id)}">${c.manual ? 'Befund bearbeiten' : 'Befund manuell korrigieren'} →</button></div></div>`).join('')}` : '<p class="drawer-note">Diese Webseite wurde noch nicht erfolgreich geprüft.</p>'}
+    ${checks.length ? `<div class="detail-score"><div class="score-circle ${failed ? 'bad' : notices ? 'notice' : unknown ? 'unknown' : ''}">${unknown === checks.length ? '?' : `${passed}/9`}</div><div><strong>${passed} erfüllt · ${failed} auffällig · ${notices} Gestaltungshinweis${notices === 1 ? '' : 'e'} · ${unknown} unklar</strong><span>Geprüft am ${shortDate(result.checkedAt)}</span></div></div>${result.aiReview?.status === 'complete' ? `<div class="ai-review-head"><strong>KI-Zweitprüfung · ${esc(result.aiReview.provider)} / ${esc(result.aiReview.model)}</strong><p>${esc(result.aiReview.summary)}</p><small>Zusätzliche Einschätzung. Die technische Bewertung bleibt getrennt.</small></div>` : result.aiReview?.status === 'error' ? `<div class="inline-notice error ai-review-head">KI-Prüfung nicht abgeschlossen: ${esc(result.aiReview.error)}</div>` : ''}<h3 class="detail-heading">Kriterien im Detail</h3>${checks.map(c => `<div class="check-row"><div class="check-icon ${esc(c.status)}">${c.status === 'pass' ? '✓' : c.status === 'fail' ? '×' : c.status === 'notice' ? '!' : '·'}</div><div class="check-content"><strong>${esc(c.label)}${c.manual ? ' <span class="manual-badge">MANUELL BESTÄTIGT</span>' : ''}</strong>${c.status === 'notice' ? '<span class="check-status notice">Gestaltungshinweis</span>' : ''}${renderEvidence(c)}${renderAiFinding(c, result.aiReview)}${c.manual ? `<small class="check-auto">Automatisch: ${esc(c.automaticStatus || 'unbekannt')} · ${esc(c.automaticEvidence || '')}</small>` : ''}<button class="text-button check-edit" data-manual-check="${esc(c.id)}" data-site="${esc(site.id)}">${c.manual ? 'Befund bearbeiten' : 'Befund manuell korrigieren'} →</button></div></div>`).join('')}` : '<p class="drawer-note">Diese Webseite wurde noch nicht erfolgreich geprüft.</p>'}
     ${result?.screenshot ? `<h3 class="detail-heading">Screenshot beim Laden</h3><img class="screenshot" src="/api/screenshots/${esc(result.screenshot)}" alt="Screenshot von ${esc(host(site.url))}">` : ''}
     ${result?.bannerText ? `<h3 class="detail-heading">Erkannter Banner-Text</h3><p class="drawer-note">${esc(result.bannerText)}</p>` : ''}
     <p class="drawer-note">Automatische technische Vorprüfung. Bei geschlossenen Shadow Roots, CMP-Frames und unbekannten Trackern ist eine manuelle Nachprüfung sinnvoll.</p>
@@ -296,7 +387,7 @@ function confirmAction(title, message, label) {
 }
 async function startScan(ids = null) {
   try {
-    const result = await api('/api/scan', { ids: ids || [...selected], filters: ids || selected.size ? {} : currentFilters(), interaction: $('#interactionToggle').checked });
+    const result = await api('/api/scan', { ids: ids || [...selected], filters: ids || selected.size ? {} : currentFilters(), interaction: $('#interactionToggle').checked, ai: $('#aiScanToggle').checked });
     selected.clear(); await refresh(true); go('overview'); toast(`Scan für ${result.started} Webseiten gestartet.`);
   } catch (error) { toast(error.message, true); }
 }
@@ -369,6 +460,11 @@ $('#heroScan').addEventListener('click', () => startScan());
 $('#scanSelected').addEventListener('click', () => startScan());
 $('#stopScan').addEventListener('click', async () => { try { await api('/api/scan/stop'); toast('Scan wird gestoppt.'); } catch (error) { toast(error.message, true); } });
 $('#discoverButton').addEventListener('click', discover);
+$('#aiProvider').addEventListener('change', () => loadAiModels());
+$('#aiConnect').addEventListener('click', connectAi);
+$('#aiReloadModels').addEventListener('click', () => loadAiModels());
+$('#aiSave').addEventListener('click', saveAiSettings);
+$('#aiDisconnect').addEventListener('click', disconnectAi);
 $('#addExclusion').addEventListener('click', async () => { const input = $('#exclusionInput'); try { await api('/api/exclusions', { rule: input.value }); input.value = ''; await refresh(true); toast('Regel hinzugefügt.'); } catch (error) { toast(error.message, true); } });
 $('#exclusionInput').addEventListener('keydown', event => { if (event.key === 'Enter') $('#addExclusion').click(); });
 $('#exportCsv').addEventListener('click', () => location.href = '/api/export?format=csv');

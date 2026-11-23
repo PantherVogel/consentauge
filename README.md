@@ -31,6 +31,12 @@ Bei manuellem Start vor dem ersten Mal `npm ci` im Projektordner ausführen; `st
 
 Beide Demo-Seiten liegen auf `127.0.0.1` und laden keine externen Dienste. Für diesen Test sind weder ein Cloud-Konto noch ein API-Schlüssel oder eine Internetverbindung erforderlich. Die Demo ist ein Funktionstest des Tools, keine rechtliche Muster-CMP.
 
+## Optionale KI-Prüfung
+
+Unter **KI-Prüfung** kannst du OpenAI, Claude oder Gemini auswählen. Trage den API-Schlüssel des gewählten Anbieters ein und klicke auf **Verbinden & Modelle laden**. ConsentAuge prüft den Zugang und zeigt danach die verfügbaren Modelle an. Wähle ein Modell und speichere die Auswahl. Die KI lässt sich als Standard für neue Scans aktivieren oder vor einem einzelnen Scan über **KI zuschalten** ein- und ausschalten. Ohne KI-Einrichtung bleiben alle bisherigen Scan-Funktionen nutzbar.
+
+Bei aktivierter KI sendet ConsentAuge den Screenshot beim Laden sowie ausgewählte Prüfbefunde und Netzwerkinformationen an den gewählten Anbieter. Die KI-Einschätzung steht in den Webseiten-Details getrennt von der technischen Bewertung und von manuellen Korrekturen. Schlägt die KI-Anfrage fehl, bleibt der technische Scan erhalten und zeigt den KI-Fehler separat an. Ein API-Schlüssel wird ausschließlich in `data/ai-secrets.json` beziehungsweise im konfigurierten `DATA_DIR` auf dem Server gespeichert. Der Standardordner `data/` ist von Git ausgeschlossen; bei einem eigenen `DATA_DIR` muss der Ordner ebenfalls außerhalb der Versionsverwaltung liegen. Im Cloud-Betrieb gehört die Datei zum persistenten Daten-Volume und sollte wie ein Passwort geschützt und gesichert werden. Die Nutzung kann Kosten beim Anbieter verursachen. Ein Chat-Abo ist nicht automatisch ein API-Zugang; vorhandene API-Gutschriften können gegebenenfalls genutzt werden.
+
 Die allgemeine Websuche verwendet optional die [Brave Search API](https://api-dashboard.search.brave.com/documentation/quickstart). Der Schlüssel bleibt im Serverprozess und wird nicht an den Browser gesendet. Vor dem Start in PowerShell setzen:
 
 ```powershell

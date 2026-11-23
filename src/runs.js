@@ -1,6 +1,6 @@
 const { applyManualChecks } = require('./manual-checks');
 
-function createRunManager({ getState, save, id, scanSite, isExcluded, removeScreenshot, logger = console }) {
+function createRunManager({ getState, save, id, scanSite, isExcluded, removeScreenshot, reviewAi, logger = console }) {
   let active = null;
   let shuttingDown = false;
 
@@ -39,8 +39,17 @@ function createRunManager({ getState, save, id, scanSite, isExcluded, removeScre
       let nextResult;
       try {
         nextResult = await scanSite(site.url, { interaction: record.interaction, signal: abort.signal });
+        if (record.ai && nextResult.status === 'complete' && reviewAi) {
+          try { nextResult.aiReview = await reviewAi({ ...nextResult, manualChecks: site.manualChecks || {} }, record.ai, abort.signal); }
+          catch (error) {
+            if (abort.signal.aborted) throw error;
+            nextResult.aiReview = { status: 'error', provider: record.ai.provider, model: record.ai.model,
+              checkedAt: new Date().toISOString(), error: error.message };
+          }
+        }
       } catch (error) {
         if (shuttingDown || record.stopRequested) {
+          if (nextResult?.screenshot && nextResult.screenshot !== previousResult?.screenshot) removeScreenshot({ result: nextResult });
           site.status = previousStatus;
           save();
           break;
@@ -80,11 +89,14 @@ function createRunManager({ getState, save, id, scanSite, isExcluded, removeScre
     return record;
   }
 
-  function start(sites, interaction) {
+  function start(sites, interaction, ai = undefined) {
     if (active || shuttingDown) throw new Error('Ein Scan läuft bereits oder der Server wird beendet.');
+    const aiConfig = ai === undefined ? getState().settings?.ai : ai;
     const record = { id: id(), startedAt: new Date().toISOString(), finishedAt: null,
       count: sites.length, completed: 0, processedIds: [], siteIds: sites.map(site => site.id),
-      interaction, stopRequested: false, status: 'running' };
+      interaction, ai: aiConfig?.provider && aiConfig?.model && aiConfig.enabled !== false
+        ? { provider: aiConfig.provider, model: aiConfig.model } : null,
+      stopRequested: false, status: 'running' };
     const state = getState();
     state.runs.unshift(record);
     state.runs = state.runs.slice(0, 30);
