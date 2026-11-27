@@ -83,10 +83,25 @@ function createAiService({ getState, save, dataDir, screenshotDir, fetchImpl = f
     const timeout = AbortSignal.timeout(45000);
     const response = await fetchImpl(url, { ...options, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     if (!response.ok) {
-      const hint = response.status === 401 || response.status === 403 ? 'Zugangsschlüssel abgelehnt.'
-        : response.status === 429 ? 'Kontingent oder Anfragelimit erreicht.'
-          : `Anbieter antwortet mit HTTP ${response.status}.`;
-      throw new Error(hint);
+      let body;
+      try { body = await response.json(); } catch {}
+      const code = String(body?.error?.code || '');
+      const openai = url.startsWith('https://api.openai.com/');
+      const openaiHints = {
+        credit_balance_exhausted: 'API-Guthaben für den verbundenen Schlüssel aufgebraucht. Prüfe die Guthabenanzeige derselben Organisation und des Projekts.',
+        project_spend_limit_exceeded: 'Monatliches Ausgabenlimit des API-Projekts erreicht.',
+        organization_spend_limit_exceeded: 'Monatliches Ausgabenlimit der API-Organisation erreicht.',
+        organization_usage_limit_exceeded: 'Nutzungslimit der API-Organisation erreicht.',
+        rate_limit_exceeded: 'Zu viele API-Anfragen oder Token in kurzer Zeit. Bitte später erneut versuchen.',
+        slow_down: 'Die Anfragen folgen zu schnell aufeinander. Bitte später erneut versuchen.'
+      };
+      const hint = openai && Object.hasOwn(openaiHints, code) ? `${openaiHints[code]} (${code})` :
+        response.status === 401 || response.status === 403 ? 'Zugangsschlüssel abgelehnt.' :
+          response.status === 429 ? 'Anbieter meldet ein Anfrage- oder Abrechnungslimit (HTTP 429).' :
+            `Anbieter antwortet mit HTTP ${response.status}.`;
+      const error = new Error(hint);
+      if (/^[a-z][a-z0-9_]{0,79}$/i.test(code)) error.code = code;
+      throw error;
     }
     return response.json();
   }

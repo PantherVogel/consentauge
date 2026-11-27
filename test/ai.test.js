@@ -7,6 +7,24 @@ const { createAiService, CHECK_IDS } = require('../src/ai');
 const { createRunManager } = require('../src/runs');
 const { createPricingService, tokenUsage, parseEcbRate } = require('../src/pricing');
 
+test('OpenAI-Fehlercode unterscheidet fehlendes Guthaben von einem Anfragelimit', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'consentauge-ai-error-'));
+  let code = 'credit_balance_exhausted';
+  const fakeFetch = async url => url.endsWith('/v1/models')
+    ? Response.json({ data: [{ id: 'gpt-6.2-sol' }] })
+    : Response.json({ error: { type: 'insufficient_quota', code } }, { status: 429 });
+  const service = createAiService({ getState: () => ({ settings: {} }), save: () => {}, dataDir,
+    screenshotDir: dataDir, fetchImpl: fakeFetch });
+  try {
+    await service.connect('openai', 'test-key');
+    await assert.rejects(service.review({ url: 'https://example.com', checks: [], diagnostics: {} },
+      { provider: 'openai', model: 'gpt-6.2-sol' }), /API-Guthaben.*credit_balance_exhausted/);
+    code = 'rate_limit_exceeded';
+    await assert.rejects(service.review({ url: 'https://example.com', checks: [], diagnostics: {} },
+      { provider: 'openai', model: 'gpt-6.2-sol' }), /Zu viele API-Anfragen.*rate_limit_exceeded/);
+  } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
+});
+
 test('KI-Verbrauch und Euro-Schätzung nutzen Anbieter-Token und EZB-Kurs', async () => {
   const state = { settings: {} };
   const fx = "<Cube time='2026-11-27'><Cube currency='USD' rate='1.1000'/></Cube>";
