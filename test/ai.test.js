@@ -5,6 +5,59 @@ const os = require('node:os');
 const path = require('node:path');
 const { createAiService, CHECK_IDS } = require('../src/ai');
 const { createRunManager } = require('../src/runs');
+const { createPricingService, tokenUsage, parseEcbRate } = require('../src/pricing');
+
+test('KI-Verbrauch und Euro-Schätzung nutzen Anbieter-Token und EZB-Kurs', async () => {
+  const state = { settings: {} };
+  const fx = "<Cube time='2026-11-27'><Cube currency='USD' rate='1.1000'/></Cube>";
+  let calls = 0;
+  const pricing = createPricingService({ getState: () => state, save: () => {}, fetchImpl: async () => { calls++; return new Response(fx); } });
+  assert.equal(parseEcbRate(fx).usdPerEur, 1.1);
+  const openai = await pricing.estimate('openai', 'gpt-6.2-sol', { usage: {
+    input_tokens: 1000, output_tokens: 200, input_tokens_details: { cached_tokens: 100, cache_write_tokens: 50 } } });
+  assert.deepEqual([openai.inputTokens, openai.cachedInputTokens, openai.cacheWriteTokens, openai.outputTokens, openai.totalTokens], [1000, 100, 50, 200, 1200]);
+  assert.ok(Math.abs(openai.costUsd - .003835) < 1e-10);
+  assert.ok(Math.abs(openai.costEur - .003835 / 1.1) < 1e-10);
+  const claude = await pricing.estimate('anthropic', 'claude-sonnet-4-6', { usage: {
+    input_tokens: 800, cache_read_input_tokens: 100, cache_creation_input_tokens: 100, output_tokens: 200 } });
+  assert.equal(claude.totalTokens, 1200);
+  const gemini = tokenUsage('gemini', { usageMetadata: { promptTokenCount: 1000, cachedContentTokenCount: 100,
+    candidatesTokenCount: 150, thoughtsTokenCount: 50 } });
+  assert.equal(gemini.totalTokens, 1200);
+  assert.equal(calls, 1, 'EZB-Kurs wird für weitere Scans zwischengespeichert');
+  const unpriced = await pricing.estimate('openai', 'gpt-6.2-unknown', { usage: { input_tokens: 10, output_tokens: 5 } });
+  assert.equal(unpriced.costEur, null);
+  pricing.setRate('openai', 'gpt-6.2-unknown', { input: 1, cached: 0.1, write: 1.25, output: 5 });
+  assert.equal((await pricing.estimate('openai', 'gpt-6.2-unknown', { usage: { input_tokens: 10, output_tokens: 5 } })).costEur > 0, true);
+});
+
+test('mehrere KI-Scans werden je Prüflauf summiert, auch bei fehlerhafter KI-Antwort', async () => {
+  const sites = ['a', 'b'].map(id => ({ id, url: `https://${id}.example`, status: 'pending', result: null }));
+  const state = { sites, exclusions: [], runs: [], settings: { ai: { enabled: true, provider: 'openai', model: 'gpt-6.2-sol' } } };
+  let calls = 0;
+  const manager = createRunManager({ getState: () => state, save: () => {}, id: () => 'run-1',
+    scanSite: async () => ({ status: 'complete', checks: [{ id: 'banner', status: 'pass' }] }),
+    reviewAi: async () => {
+      calls++;
+      const usage = { inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 20, totalTokens: 120, costEur: .001 };
+      if (calls === 2) throw Object.assign(new Error('Ungültige KI-Antwort'), { usage });
+      return { status: 'complete', usage };
+    },
+    isExcluded: () => false, removeScreenshot: () => {} });
+  manager.start(sites, true);
+  for (let i = 0; i < 100 && manager.progress(); i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state.runs[0].usage.totalTokens, 240);
+  assert.equal(state.runs[0].usage.costEur, .002);
+  assert.equal(state.runs[0].usage.pricedScans, 2);
+  assert.equal(state.usageTotals.totalTokens, 240);
+  assert.equal(state.usageTotals.costEur, .002);
+  assert.equal(sites[1].result.aiReview.usage.totalTokens, 120);
+  manager.start([sites[0]], true);
+  for (let i = 0; i < 100 && manager.progress(); i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state.runs[0].usage.totalTokens, 120);
+  assert.equal(state.usageTotals.totalTokens, 360);
+  assert.equal(state.usageTotals.costEur, .003);
+});
 
 test('KI-Zugang bleibt serverseitig; Modellwahl und Zweitprüfung funktionieren für drei Anbieter', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'consentauge-ai-'));

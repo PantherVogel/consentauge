@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { createPricingService } = require('./pricing');
 
 const PROVIDERS = Object.freeze({
   openai: { label: 'OpenAI', modelsUrl: 'https://api.openai.com/v1/models' },
@@ -67,6 +68,7 @@ function parseReview(provider, model, payload) {
 function createAiService({ getState, save, dataDir, screenshotDir, fetchImpl = fetch }) {
   const file = path.join(dataDir, 'ai-secrets.json');
   const secrets = readJson(file);
+  const pricing = createPricingService({ getState, save, fetchImpl });
   const settings = () => getState().settings?.ai || { enabled: false, provider: '', model: '' };
   const connected = provider => !!secrets[provider];
 
@@ -142,6 +144,18 @@ function createAiService({ getState, save, dataDir, screenshotDir, fetchImpl = f
     return { provider: current.provider, model: current.model };
   }
 
+  function publicRate(provider, model) {
+    validProvider(provider);
+    if (!modelAllowed(provider, model)) throw new Error('Ungültiges KI-Modell.');
+    return pricing.publicRate(provider, model);
+  }
+
+  function setRate(provider, model, rates) {
+    validProvider(provider);
+    if (!modelAllowed(provider, model)) throw new Error('Ungültiges KI-Modell.');
+    return pricing.setRate(provider, model, rates);
+  }
+
   async function review(result, { provider, model }, signal) {
     validProvider(provider);
     if (!connected(provider) || !modelAllowed(provider, model)) throw new Error('KI-Zugang oder Modell ist nicht mehr verfügbar.');
@@ -173,10 +187,12 @@ function createAiService({ getState, save, dataDir, screenshotDir, fetchImpl = f
         generationConfig: { maxOutputTokens: 2300, responseMimeType: 'application/json' } };
     }
     const response = await requestJson(endpoint, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }, signal);
-    return parseReview(provider, model, response);
+    const usage = await pricing.estimate(provider, model, response);
+    try { return { ...parseReview(provider, model, response), usage }; }
+    catch (error) { error.usage = usage; throw error; }
   }
 
-  return { publicConfig, listModels, connect, configure, disconnect, selectedScanConfig, review };
+  return { publicConfig, publicRate, setRate, listModels, connect, configure, disconnect, selectedScanConfig, review };
 }
 
 module.exports = { createAiService, normalizedModels, parseReview, CHECK_IDS };

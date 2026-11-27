@@ -1,5 +1,20 @@
 const { applyManualChecks } = require('./manual-checks');
 
+function emptyUsage() {
+  return { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0,
+    totalTokens: 0, costEur: 0, pricedScans: 0, unpricedScans: 0, missingUsageScans: 0 };
+}
+function addUsage(total, review) {
+  if (!review) return;
+  const usage = review.usage;
+  if (!usage) { total.missingUsageScans++; return; }
+  for (const key of ['inputTokens', 'cachedInputTokens', 'cacheWriteTokens', 'outputTokens', 'totalTokens']) total[key] += usage[key] || 0;
+  if (typeof usage.costEur === 'number' && Number.isFinite(usage.costEur)) {
+    total.costEur += usage.costEur;
+    total.pricedScans++;
+  } else total.unpricedScans++;
+}
+
 function createRunManager({ getState, save, id, scanSite, isExcluded, removeScreenshot, reviewAi, logger = console }) {
   let active = null;
   let shuttingDown = false;
@@ -7,12 +22,13 @@ function createRunManager({ getState, save, id, scanSite, isExcluded, removeScre
   function progress() {
     if (!active) return null;
     const { record, current, abort } = active;
-    return { id: record.id, total: record.siteIds.length, completed: record.completed || 0,
+    return { id: record.id, total: record.siteIds.length, completed: record.completed || 0, usage: record.usage,
       current, stopRequested: !!record.stopRequested, abort };
   }
 
   async function process(record, control) {
     const state = getState();
+    record.usage ||= emptyUsage();
     const processed = new Set(record.processedIds || []);
     record.completed = processed.size;
     for (const siteId of record.siteIds) {
@@ -44,7 +60,7 @@ function createRunManager({ getState, save, id, scanSite, isExcluded, removeScre
           catch (error) {
             if (abort.signal.aborted) throw error;
             nextResult.aiReview = { status: 'error', provider: record.ai.provider, model: record.ai.model,
-              checkedAt: new Date().toISOString(), error: error.message };
+              checkedAt: new Date().toISOString(), error: error.message, usage: error.usage || null };
           }
         }
       } catch (error) {
@@ -61,6 +77,9 @@ function createRunManager({ getState, save, id, scanSite, isExcluded, removeScre
 
       site.result = applyManualChecks(site, nextResult);
       site.status = nextResult.status === 'complete' ? 'complete' : 'error';
+      addUsage(record.usage, nextResult.aiReview);
+      state.usageTotals ||= emptyUsage();
+      addUsage(state.usageTotals, nextResult.aiReview);
       processed.add(siteId);
       record.processedIds = [...processed];
       record.completed = processed.size;
@@ -94,6 +113,7 @@ function createRunManager({ getState, save, id, scanSite, isExcluded, removeScre
     const aiConfig = ai === undefined ? getState().settings?.ai : ai;
     const record = { id: id(), startedAt: new Date().toISOString(), finishedAt: null,
       count: sites.length, completed: 0, processedIds: [], siteIds: sites.map(site => site.id),
+      usage: emptyUsage(),
       interaction, ai: aiConfig?.provider && aiConfig?.model && aiConfig.enabled !== false
         ? { provider: aiConfig.provider, model: aiConfig.model } : null,
       stopRequested: false, status: 'running' };
@@ -134,4 +154,4 @@ function createRunManager({ getState, save, id, scanSite, isExcluded, removeScre
   return { progress, start, resume, stop, shutdown };
 }
 
-module.exports = { createRunManager };
+module.exports = { createRunManager, emptyUsage, addUsage };

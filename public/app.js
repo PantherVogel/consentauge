@@ -15,6 +15,9 @@ let toastTimer;
 function esc(value) { return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
 function host(url) { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; } }
 function shortDate(value) { return value ? new Date(value).toLocaleDateString('de-AT', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '–'; }
+function euro(value) { return new Intl.NumberFormat('de-AT', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2,
+  maximumFractionDigits: value > 0 && value < .005 ? 6 : 2 }).format(value); }
+function tokens(value) { return new Intl.NumberFormat('de-AT').format(value); }
 function toast(message, error = false) { const el = $('#toast'); el.textContent = message; el.classList.toggle('error', error); el.classList.remove('hidden'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.add('hidden'), 4500); }
 async function api(path, data) {
   const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {}) });
@@ -108,6 +111,21 @@ function renderOverview() {
   const companyActive = ['resolving', 'scanning'].includes(state.companyJobs?.[0]?.status);
   $('#heroScan').disabled = !!running || companyActive || !state.sites.length;
   $('#scanSelected').disabled = !!running || companyActive || !state.sites.length;
+  renderUsage();
+}
+function renderUsage() {
+  const run = state.runs?.[0];
+  const total = state.usageTotals || { totalTokens: 0, costEur: 0, unpricedScans: 0, missingUsageScans: 0 };
+  $('#usageTokens').textContent = `${total.missingUsageScans ? 'Mind. ' : ''}${tokens(total.totalTokens)} Token`;
+  $('#usageEuro').textContent = !total.unpricedScans && !total.missingUsageScans ? euro(total.costEur) : '— €';
+  if (!run) return;
+  const usage = (state.running?.id === run.id ? state.running.usage : run.usage) ||
+    (!run.ai ? { totalTokens: 0, costEur: 0, unpricedScans: 0, missingUsageScans: 0 } : null);
+  const progress = state.running?.id === run.id ? `${state.running.completed} / ${state.running.total} geprüft` :
+    `${run.completed || 0} ${run.completed === 1 ? 'Webseite' : 'Webseiten'}`;
+  const runCost = usage && !usage.unpricedScans && !usage.missingUsageScans ? euro(usage.costEur) : '— €';
+  $('#usageNote').textContent = `Letzter Lauf: ${progress} · ${usage ? tokens(usage.totalTokens) : '—'} Token · ${runCost}` +
+    (total.unpricedScans || total.missingUsageScans ? ' · Kosten teils unbekannt' : '');
 }
 function renderCompanyJob() {
   const job = state.companyJobs?.[0];
@@ -176,6 +194,37 @@ function showAiModels(models, selected = '') {
   select.innerHTML = models.length ? `<option value="">Modell auswählen</option>${models.map(item => `<option value="${esc(item.id)}">${esc(item.label)}</option>`).join('')}` : '<option value="">Erst Anbieter verbinden</option>';
   select.disabled = !models.length;
   if (models.some(item => item.id === selected)) select.value = selected;
+  void loadAiPricing();
+}
+async function loadAiPricing() {
+  const provider = $('#aiProvider').value, model = $('#aiModel').value;
+  const fields = { input: '#aiPriceInput', cached: '#aiPriceCached', write: '#aiPriceWrite', output: '#aiPriceOutput' };
+  if (!model) {
+    for (const field of Object.values(fields)) $(field).value = '';
+    $('#aiPricingNote').textContent = 'Modell auswählen, um den Preis zu sehen.';
+    return;
+  }
+  try {
+    const response = await fetch(`/api/ai/pricing?provider=${encodeURIComponent(provider)}&model=${encodeURIComponent(model)}`);
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Preis konnte nicht geladen werden.');
+    if ($('#aiProvider').value !== provider || $('#aiModel').value !== model) return;
+    for (const [key, field] of Object.entries(fields)) $(field).value = result.pricing?.[key] ?? '';
+    $('#aiPricingNote').textContent = result.pricing ?
+      `${result.pricing.kind === 'custom' ? 'Eigener Preis' : 'Hinterlegter Standardpreis'} · USD je 1 Mio. Token. Eurobetrag wird mit EZB-Kurs geschätzt.` :
+      'Für dieses Modell fehlt ein Preis. Trage die vier Werte aus der Preisliste des Anbieters ein.';
+  } catch (error) { $('#aiPricingNote').textContent = error.message; }
+}
+async function saveAiPricing(reset = false) {
+  try {
+    const provider = $('#aiProvider').value, model = $('#aiModel').value;
+    if (!model) throw new Error('Bitte zuerst ein Modell auswählen.');
+    const pricing = reset ? null : { input: $('#aiPriceInput').value, cached: $('#aiPriceCached').value,
+      write: $('#aiPriceWrite').value, output: $('#aiPriceOutput').value };
+    await api('/api/ai/pricing', { provider, model, pricing });
+    await loadAiPricing();
+    toast(reset ? 'Standardpreis wiederhergestellt.' : 'Modellpreis gespeichert.');
+  } catch (error) { setAiNotice(error.message, true); }
 }
 async function loadAiModels(provider = $('#aiProvider').value) {
   const connected = state.ai?.connected?.[provider];
@@ -268,6 +317,7 @@ function renderDetail(site) {
     <div class="detail-meta"><div><span>BRANCHE</span><strong>${esc(site.industry || 'Unbekannt')}</strong></div><div><span>MITARBEITER</span><strong>${esc(site.size || 'Unbekannt')}</strong></div><div><span>UMSATZ</span><strong>${esc(site.revenue || 'Unbekannt')}</strong></div><div><span>QUELLE</span><strong>${esc(site.source || 'Import')}</strong></div></div>
     ${['error','blocked'].includes(result?.status) ? `<div class="inline-notice error" style="margin:16px 0">${esc(result.error)}</div>` : ''}
     ${checks.length ? `<div class="detail-score"><div class="score-circle ${failed ? 'bad' : notices ? 'notice' : unknown ? 'unknown' : ''}">${unknown === checks.length ? '?' : `${passed}/9`}</div><div><strong>${passed} erfüllt · ${failed} auffällig · ${notices} Gestaltungshinweis${notices === 1 ? '' : 'e'} · ${unknown} unklar</strong><span>Geprüft am ${shortDate(result.checkedAt)}</span></div></div>${result.aiReview?.status === 'complete' ? `<div class="ai-review-head"><strong>KI-Zweitprüfung · ${esc(result.aiReview.provider)} / ${esc(result.aiReview.model)}</strong><p>${esc(result.aiReview.summary)}</p><small>Zusätzliche Einschätzung. Die technische Bewertung bleibt getrennt.</small></div>` : result.aiReview?.status === 'error' ? `<div class="inline-notice error ai-review-head">KI-Prüfung nicht abgeschlossen: ${esc(result.aiReview.error)}</div>` : ''}<h3 class="detail-heading">Kriterien im Detail</h3>${checks.map(c => `<div class="check-row"><div class="check-icon ${esc(c.status)}">${c.status === 'pass' ? '✓' : c.status === 'fail' ? '×' : c.status === 'notice' ? '!' : '·'}</div><div class="check-content"><strong>${esc(c.label)}${c.manual ? ' <span class="manual-badge">MANUELL BESTÄTIGT</span>' : ''}</strong>${c.status === 'notice' ? '<span class="check-status notice">Gestaltungshinweis</span>' : ''}${renderEvidence(c)}${renderAiFinding(c, result.aiReview)}${c.manual ? `<small class="check-auto">Automatisch: ${esc(c.automaticStatus || 'unbekannt')} · ${esc(c.automaticEvidence || '')}</small>` : ''}<button class="text-button check-edit" data-manual-check="${esc(c.id)}" data-site="${esc(site.id)}">${c.manual ? 'Befund bearbeiten' : 'Befund manuell korrigieren'} →</button></div></div>`).join('')}` : '<p class="drawer-note">Diese Webseite wurde noch nicht erfolgreich geprüft.</p>'}
+    ${result?.aiReview?.usage ? `<div class="ai-usage-inline"><strong>KI-Verbrauch dieser Webseite</strong><span>${tokens(result.aiReview.usage.totalTokens)} Token · ${typeof result.aiReview.usage.costEur === 'number' ? `ca. ${euro(result.aiReview.usage.costEur)}` : 'Euro-Schätzung nicht verfügbar'}</span></div>` : ''}
     ${result?.screenshot ? `<h3 class="detail-heading">Screenshot beim Laden</h3><img class="screenshot" src="/api/screenshots/${esc(result.screenshot)}" alt="Screenshot von ${esc(host(site.url))}">` : ''}
     ${result?.bannerText ? `<h3 class="detail-heading">Erkannter Banner-Text</h3><p class="drawer-note">${esc(result.bannerText)}</p>` : ''}
     <p class="drawer-note">Automatische technische Vorprüfung. Bei geschlossenen Shadow Roots, CMP-Frames und unbekannten Trackern ist eine manuelle Nachprüfung sinnvoll.</p>
@@ -461,9 +511,12 @@ $('#scanSelected').addEventListener('click', () => startScan());
 $('#stopScan').addEventListener('click', async () => { try { await api('/api/scan/stop'); toast('Scan wird gestoppt.'); } catch (error) { toast(error.message, true); } });
 $('#discoverButton').addEventListener('click', discover);
 $('#aiProvider').addEventListener('change', () => loadAiModels());
+$('#aiModel').addEventListener('change', () => loadAiPricing());
 $('#aiConnect').addEventListener('click', connectAi);
 $('#aiReloadModels').addEventListener('click', () => loadAiModels());
 $('#aiSave').addEventListener('click', saveAiSettings);
+$('#aiSavePricing').addEventListener('click', () => saveAiPricing());
+$('#aiResetPricing').addEventListener('click', () => saveAiPricing(true));
 $('#aiDisconnect').addEventListener('click', disconnectAi);
 $('#addExclusion').addEventListener('click', async () => { const input = $('#exclusionInput'); try { await api('/api/exclusions', { rule: input.value }); input.value = ''; await refresh(true); toast('Regel hinzugefügt.'); } catch (error) { toast(error.message, true); } });
 $('#exclusionInput').addEventListener('keydown', event => { if (event.key === 'Enter') $('#addExclusion').click(); });

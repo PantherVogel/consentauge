@@ -52,7 +52,8 @@ function publicState() {
   const running = runs.progress();
   return { ...visibleState, companyJobs: state.companyJobs.map(({ companies, ...job }) => job),
     sites: state.sites.map(site => ({ ...site, excluded: isExcluded(site.url, state.exclusions) })),
-    running: running && { id: running.id, total: running.total, completed: running.completed, current: running.current, stopRequested: running.stopRequested },
+    running: running && { id: running.id, total: running.total, completed: running.completed, current: running.current,
+      stopRequested: running.stopRequested, usage: running.usage },
     capabilities: { browser: !!browserPath(), brave: !!process.env.BRAVE_SEARCH_API_KEY }, ai: ai.publicConfig() };
 }
 
@@ -127,6 +128,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, config.publicOrigin || `http://127.0.0.1:${config.port}`);
     if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, publicState());
     if (req.method === 'GET' && url.pathname === '/api/ai/models') return json(res, 200, { models: await ai.listModels(url.searchParams.get('provider')) });
+    if (req.method === 'GET' && url.pathname === '/api/ai/pricing') return json(res, 200, { pricing: ai.publicRate(url.searchParams.get('provider'), url.searchParams.get('model')) });
     if (req.method === 'GET' && url.pathname === '/api/export') return exportData(res, url.searchParams.get('format'));
     if (req.method === 'GET' && /^\/api\/sites\/[\da-f-]{36}\/audit\.pdf$/.test(url.pathname)) {
       const siteId = url.pathname.split('/')[3];
@@ -149,6 +151,7 @@ const server = http.createServer(async (req, res) => {
       const state = getState();
       if (url.pathname === '/api/ai/connect') return json(res, 200, { models: await ai.connect(data.provider, data.apiKey), ai: ai.publicConfig() });
       if (url.pathname === '/api/ai/settings') return json(res, 200, { ai: await ai.configure(data) });
+      if (url.pathname === '/api/ai/pricing') return json(res, 200, { pricing: ai.setRate(data.provider, data.model, data.pricing) });
       if (url.pathname === '/api/ai/disconnect') return json(res, 200, { ai: ai.disconnect(data.provider) });
       if (url.pathname === '/api/import') {
         const items = parseInput(data);
