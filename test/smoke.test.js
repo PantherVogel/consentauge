@@ -85,7 +85,7 @@ test('Settings zeigt Kategorien und Services; Manage Cookies öffnet CMP trotz s
     #manager button{padding:10px}.optional{display:none}#overlay{display:none;position:fixed;bottom:0;left:0;right:0;height:220px;background:#eee;z-index:10}
     #sticky-close{position:absolute;right:15px;top:15px;width:40px;height:40px}
   </style></head><body><main><h1>Example</h1></main>
-    <footer><a href="/impressum">Legal Details</a> <button id="manage">Manage Cookies</button></footer>
+    <footer><a href="/legal-details">Legal Details</a> <button id="manage">Manage Cookies</button></footer>
     <div id="cookie-banner" role="dialog"><h2>Cookie Consent</h2><p>We use cookies and ask for your choice.</p>
       <a href="/datenschutz">Data Privacy Policy</a><button id="accept">OK</button><button id="reject">Only necessary cookies</button><button id="settings">Settings</button></div>
     <div id="manager" class="wt-consent-manager"><h2>Cookie Settings</h2>
@@ -113,6 +113,8 @@ test('Settings zeigt Kategorien und Services; Manage Cookies öffnet CMP trotz s
     assert.equal(checks.granularity.status, 'pass', checks.granularity.evidence);
     assert.equal(checks.withdrawal.status, 'pass', checks.withdrawal.evidence);
     assert.match(checks.legalLinks.evidence, /Impressum fehlt oder nicht anklickbar; Datenschutz anklickbar/);
+    assert.equal(checks.legalViews.status, 'fail', checks.legalViews.evidence);
+    assert.match(checks.legalViews.evidence, /Kein Impressums-Link auf der geprüften Seite gefunden/);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 

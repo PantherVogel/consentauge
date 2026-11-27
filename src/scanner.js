@@ -1102,7 +1102,10 @@ async function scanSite(url, { interaction = true, signal } = {}) {
     for (const kind of ['imprint', 'privacy']) {
       const link = snapshot.legalLinks?.filter(x => x.kind === kind && x.href && !/^https?:\/\/[^/]+\/?#$/i.test(x.href))
         .sort((a, b) => Number(b.clickable) - Number(a.clickable))[0];
-      if (!link) { legalViews[kind] = { status: 'unknown', evidence: 'Kein Ziel für den Rechtstext gefunden.' }; continue; }
+      if (!link) {
+        legalViews[kind] = { status: 'fail', evidence: `Kein ${kind === 'imprint' ? 'Impressums' : 'Datenschutz'}-Link auf der geprüften Seite gefunden; Rechtstext nicht erreichbar.` };
+        continue;
+      }
       try {
         await resetConsent(cdp, url, signal);
         documentStatus = 0;
