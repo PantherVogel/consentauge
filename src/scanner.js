@@ -301,6 +301,33 @@ const LEGAL_VISIBILITY_SCRIPT = `(() => {
 })()`;
 
 const SETTINGS_SCRIPT = `(() => {
+  const oneTrust = document.querySelector('#onetrust-pc-sdk');
+  if (oneTrust) {
+    const panelRect = oneTrust.getBoundingClientRect();
+    const panelStyle = getComputedStyle(oneTrust);
+    if (panelRect.width > 5 && panelRect.height > 5 && panelStyle.display !== 'none' && panelStyle.visibility !== 'hidden') {
+      const toggles = [...oneTrust.querySelectorAll('input.category-switch-handler')].filter(el => {
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+        const label = oneTrust.querySelector('label[for="' + el.id + '"]');
+        const rect = label?.getBoundingClientRect();
+        const group = el.getAttribute('data-optanongroupid');
+        const tab = group && oneTrust.querySelector('[role="tab"][aria-controls="ot-desc-id-' + group + '"]');
+        const tabRect = tab?.getBoundingClientRect();
+        return (rect?.width > 5 && rect?.height > 5 && getComputedStyle(label).visibility !== 'hidden') ||
+          (tabRect?.width > 5 && tabRect?.height > 5 && getComputedStyle(tab).visibility !== 'hidden');
+      });
+      const exposed = toggles.some(el => {
+        const label = oneTrust.querySelector('label[for="' + el.id + '"]');
+        const rect = label?.getBoundingClientRect();
+        return rect?.width > 5 && rect?.height > 5;
+      });
+      if (exposed) return {
+        text: (oneTrust.innerText || '').slice(0, 20000),
+        controls: toggles.map(el => oneTrust.querySelector('label[for="' + el.id + '"]')?.innerText?.trim() || el.id),
+        categoryCount: toggles.length, serviceCount: 0
+      };
+    }
+  }
   function all(root, depth = 0) {
     const items = [...root.querySelectorAll('*')];
     if (depth < 2) for (const el of items) if (el.shadowRoot) items.push(...all(el.shadowRoot, depth + 1));
@@ -331,6 +358,16 @@ const SETTINGS_SCRIPT = `(() => {
 
 const DISCLOSURE_SCRIPT = `(() => {
   const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 5 && r.height > 5 && s.display !== 'none' && s.visibility !== 'hidden' && !el.closest('[inert],[aria-hidden="true"]'); };
+  const oneTrust = document.querySelector('#onetrust-pc-sdk');
+  if (oneTrust && visible(oneTrust)) {
+    const tabs = [...oneTrust.querySelectorAll('.category-menu-switch-handler[role="tab"][aria-controls^="ot-desc-id-"]')]
+      .filter(el => visible(el) && !/notwendig|erforderlich|necessary|essential/i.test(el.innerText || ''));
+    const target = tabs.some(el => el.getAttribute('aria-selected') === 'true') ? null : tabs[0];
+    target?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const rect = target?.getBoundingClientRect();
+    return { serviceCount: 0, cookieCount: tabs.length, cookieKind: 'Cookie-Kategorien', panelFound: true,
+      target: rect ? { text: (target.innerText || '').trim().slice(0, 80), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } } : null };
+  }
   function all(root, depth = 0) {
     const items = [...root.querySelectorAll('*')];
     if (depth < 2) for (const el of items) if (el.shadowRoot) items.push(...all(el.shadowRoot, depth + 1));
@@ -473,7 +510,7 @@ const DISCLOSURE_SCRIPT = `(() => {
 const WITHDRAW_SCRIPT = `(() => {
   const pattern = /cookie.{0,25}(einstellung|settings|preferences|auswahl)|manage\\s+(?:your\\s+|my\\s+)?cookies?|consent.{0,25}(settings|widerruf)|einwilligung.{0,25}(widerrufen|ändern|einstellung)|datenschutz.{0,15}einstellung/i;
   function all(root, depth = 0) {
-    const controls = [...root.querySelectorAll('a,button,[role="button"]')];
+    const controls = [...root.querySelectorAll('a,button,[role="button"],.ot-sdk-show-settings')];
     if (depth < 2) for (const el of root.querySelectorAll('*')) if (el.shadowRoot) controls.push(...all(el.shadowRoot, depth + 1));
     return controls;
   }
@@ -483,7 +520,7 @@ const WITHDRAW_SCRIPT = `(() => {
     return hit;
   }
   const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 8 && r.height > 8 && s.display !== 'none' && s.visibility !== 'hidden' && !el.closest('[inert],[aria-hidden="true"]'); };
-  const candidates = all(document).map(el => ({ el, text: (el.getAttribute('aria-label') || el.title || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 140) })).filter(x => pattern.test(x.text) || x.el.matches('a[href*="CCM.openWidget" i]') ||
+  const candidates = all(document).map(el => ({ el, text: (el.getAttribute('aria-label') || el.textContent || el.title || '').trim().replace(/\\s+/g, ' ').slice(0, 140) })).filter(x => pattern.test(x.text) || x.el.matches('a[href*="CCM.openWidget" i],.ot-sdk-show-settings') ||
     /^cookies?$/i.test(x.text) && !!x.el.closest('footer,[role="contentinfo"],#footer,.footer')).filter(x => visible(x.el))
     .sort((a, b) => Number(!!b.el.closest('footer,[role="contentinfo"],#footer,.footer')) - Number(!!a.el.closest('footer,[role="contentinfo"],#footer,.footer'))).slice(0, 30);
   if (!candidates.length) return null;
@@ -618,6 +655,8 @@ function externalService(host) {
   ].find(([pattern]) => pattern.test(host));
   if (cmp) return { name: cmp[1], type: 'Consent-Verwaltung', uncertain: false };
   if (hostMatches(host, 'googletagmanager.com')) return { name: 'Google Tag Manager', type: 'Tag-Manager geladen; kein Tracking-Event belegt', uncertain: false };
+  if (hostMatches(host, 'calendly.com')) return { name: 'Calendly', type: 'Terminbuchungsdienst vor Einwilligung geladen', violation: true, uncertain: false };
+  if (hostMatches(host, 'maps.googleapis.com') || hostMatches(host, 'maps.gstatic.com') || hostMatches(host, 'maps.google.com')) return { name: 'Google Maps', type: 'Kartendienst vor Einwilligung geladen', violation: true, uncertain: false };
   if (host === 'securepubads.g.doubleclick.net') return { name: 'Google Publisher Tag (Ad Manager)', type: 'Werbetechnik geladen; noch kein Werbeaufruf belegt', uncertain: false };
   if (hostMatches(host, 'youtube-nocookie.com') || hostMatches(host, 'youtube.com')) return { name: 'YouTube', type: 'Videoverbindung', uncertain: false };
   if (hostMatches(host, 'static.cloudflareinsights.com')) return { name: 'Cloudflare Web Analytics', type: 'Analysedienst kontaktiert', violation: true, uncertain: false };

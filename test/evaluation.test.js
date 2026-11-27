@@ -132,6 +132,21 @@ test('Unbekannte externe Hosts ergeben eine manuelle Prüfung statt eines grüne
   assert.match(tracker.evidence, /Unbekannter Dienst \(fonts.googleapis.com\)/);
 });
 
+test('Google Maps und Calendly vor Einwilligung sind auffällig, OneTrust nicht', () => {
+  const checks = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.example.de/' },
+    initialRequests: [
+      'https://maps.googleapis.com/maps/api/js?key=test',
+      'https://assets.calendly.com/assets/external/widget.js',
+      'https://cdn.cookielaw.org/consent/example.js'
+    ], legalViews: {}, interaction: false });
+  const tracker = checks.find(item => item.id === 'trackers');
+  assert.equal(tracker.status, 'fail');
+  assert.match(tracker.evidence, /Google Maps — Kartendienst vor Einwilligung geladen/);
+  assert.match(tracker.evidence, /Calendly — Terminbuchungsdienst vor Einwilligung geladen/);
+  assert.match(tracker.evidence, /OneTrust — Consent-Verwaltung/);
+  assert.doesNotMatch(tracker.evidence.split('Vor Zustimmung technisch beobachtet')[0], /OneTrust/);
+});
+
 test('Bot-Schutz wird als blockierter Scan statt als CMP-Verstoß erkannt', () => {
   assert.match(challengeReason({ banner: false, pageTitle: 'Human Verification' }, 200), /Zugriffsschutz/);
   assert.match(challengeReason({ banner: false, pageText: 'Lassen Sie uns prüfen, ob Sie ein Mensch sind' }, 200), /CAPTCHA/);
