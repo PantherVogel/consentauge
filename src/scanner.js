@@ -470,12 +470,12 @@ const DISCLOSURE_SCRIPT = `(() => {
     target: r ? { text: (target.innerText || target.getAttribute('aria-label') || '').trim().slice(0, 80), rect: { x:r.x, y:r.y, width:r.width, height:r.height } } : null };
 })()`;
 
-const WITHDRAW_SCRIPT = `(async () => {
+const WITHDRAW_SCRIPT = `(() => {
   const pattern = /cookie.{0,25}(einstellung|settings|preferences|auswahl)|manage\\s+(?:your\\s+|my\\s+)?cookies?|consent.{0,25}(settings|widerruf)|einwilligung.{0,25}(widerrufen|ändern|einstellung)|datenschutz.{0,15}einstellung/i;
   function all(root, depth = 0) {
-    const items = [...root.querySelectorAll('*')];
-    if (depth < 2) for (const el of items) if (el.shadowRoot) items.push(...all(el.shadowRoot, depth + 1));
-    return items;
+    const controls = [...root.querySelectorAll('a,button,[role="button"]')];
+    if (depth < 2) for (const el of root.querySelectorAll('*')) if (el.shadowRoot) controls.push(...all(el.shadowRoot, depth + 1));
+    return controls;
   }
   function deepHit(x, y) {
     let hit = document.elementFromPoint(x, y);
@@ -483,17 +483,14 @@ const WITHDRAW_SCRIPT = `(async () => {
     return hit;
   }
   const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 8 && r.height > 8 && s.display !== 'none' && s.visibility !== 'hidden' && !el.closest('[inert],[aria-hidden="true"]'); };
-  const candidates = all(document).filter(el => el.matches('a,button,[role="button"]')).filter(visible).map(el => ({ el, text: (el.getAttribute('aria-label') || el.title || el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 140) })).filter(x => pattern.test(x.text) || x.el.matches('a[href*="CCM.openWidget" i]') ||
-    /^cookies?$/i.test(x.text) && !!x.el.closest('footer,[role="contentinfo"],#footer,.footer'));
+  const candidates = all(document).map(el => ({ el, text: (el.getAttribute('aria-label') || el.title || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 140) })).filter(x => pattern.test(x.text) || x.el.matches('a[href*="CCM.openWidget" i]') ||
+    /^cookies?$/i.test(x.text) && !!x.el.closest('footer,[role="contentinfo"],#footer,.footer')).filter(x => visible(x.el))
+    .sort((a, b) => Number(!!b.el.closest('footer,[role="contentinfo"],#footer,.footer')) - Number(!!a.el.closest('footer,[role="contentinfo"],#footer,.footer'))).slice(0, 30);
   if (!candidates.length) return null;
   let fallback = null;
   for (const target of candidates) {
     target.el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-    let r = target.el.getBoundingClientRect();
-    for (let attempt = 0; attempt < 4 && (r.y < 0 || r.y + r.height > innerHeight); attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 120));
-      r = target.el.getBoundingClientRect();
-    }
+    const r = target.el.getBoundingClientRect();
     const hit = deepHit(r.x + r.width/2, r.y + r.height/2);
     const clickable = target.el === hit || target.el.contains(hit);
     let obstructionClose = null;
@@ -833,6 +830,15 @@ async function reopenConsent(cdp, signal) {
   }
   return { worked, evidence: `„${control.text}“ ${worked ? 'öffnet die Consent-Einstellungen.' : 'öffnet keine erkennbaren Consent-Einstellungen.'}` };
 }
+async function probeWithdrawal(cdp, signal) {
+  try { return await reopenConsent(cdp, signal); }
+  catch (error) {
+    if (signal?.aborted) throw error;
+    return { worked: null, evidence: /Zeitüberschreitung/.test(error.message) ?
+      'Widerruf konnte wegen einer Zeitüberschreitung im Test-Browser nicht verifiziert werden.' :
+      `Widerruf konnte im Test-Browser nicht verifiziert werden: ${error.message}.` };
+  }
+}
 async function clickRect(cdp, rect) {
   if (!rect) return false;
   const x = Math.round(rect.x + rect.width / 2), y = Math.round(rect.y + rect.height / 2);
@@ -914,7 +920,7 @@ async function actionTest(cdp, url, key, signal) {
   const stateReloaded = await consentState(cdp, url);
   const stored = persistedConsent(stateBefore, stateAfter, stateReloaded);
   if (stored) return { worked: true, reason: 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.', postRequests: requestsAfterReject };
-  const reopened = await reopenConsent(cdp, signal);
+  const reopened = await probeWithdrawal(cdp, signal);
   return { worked: true, reason: reopened.worked ? 'Banner verschwindet; die Consent-Einstellungen lassen sich nach dem Neuladen erneut öffnen.' : 'Banner verschwindet; die Speicherung war nicht verifizierbar.', postRequests: requestsAfterReject };
 }
 
@@ -1009,7 +1015,9 @@ async function scanSite(url, { interaction = true, signal } = {}) {
     } catch {}
     const challenge = challengeReason(snapshot, documentStatus);
     if (challenge) return { url, finalUrl: snapshot.finalUrl, title: snapshot.pageTitle, checkedAt: new Date().toISOString(), checks: [], screenshot, bannerText: '', status: 'blocked', error: challenge };
-    const withdrawalLink = await evaluate(cdp, WITHDRAW_SCRIPT);
+    let withdrawalLink = null;
+    try { withdrawalLink = await evaluate(cdp, WITHDRAW_SCRIPT); }
+    catch (error) { if (signal?.aborted) throw error; }
     let settings = null, disclosureProbe = null, settingsOpenedVia = null;
     if (interaction && snapshot.banner) {
       stage = 'Einstellungen prüfen';
@@ -1092,7 +1100,7 @@ async function scanSite(url, { interaction = true, signal } = {}) {
             const stateAfter = await consentState(cdp, url);
             try { cookies = (await cdp.send('Network.getAllCookies')).cookies || []; } catch {}
             stage = 'Widerruf direkt nach Zustimmung prüfen';
-            const immediateWithdrawal = await reopenConsent(cdp, signal);
+            const immediateWithdrawal = await probeWithdrawal(cdp, signal);
             withdrawal = immediateWithdrawal;
             await navigate(cdp, url, signal, 2800);
             try {
@@ -1105,7 +1113,8 @@ async function scanSite(url, { interaction = true, signal } = {}) {
               const stateReloaded = await consentState(cdp, url);
               const stored = persistedConsent(stateBefore, stateAfter, stateReloaded);
               stage = 'Widerruf prüfen';
-              withdrawal = immediateWithdrawal.worked ? immediateWithdrawal : await reopenConsent(cdp, signal);
+              withdrawal = immediateWithdrawal.worked ? immediateWithdrawal : await probeWithdrawal(cdp, signal);
+              if (immediateWithdrawal.worked === null && withdrawal.worked === false) withdrawal = immediateWithdrawal;
               accept = { worked: true, reason: stored ? 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.' : withdrawal.worked ? 'Banner verschwindet; die Consent-Einstellungen lassen sich nach dem Neuladen erneut öffnen.' : 'Banner verschwindet; die Speicherung war nicht verifizierbar.' };
             }
           }
@@ -1138,4 +1147,4 @@ async function scanSite(url, { interaction = true, signal } = {}) {
   finally { await session.stop(); }
 }
 
-module.exports = { scanSite, browserPath, evaluateChecks, inspectAfterPageInteraction, firedRequest, trackingEndpoints, trackingScriptLoads, advertisingEndpoints, thirdPartyHosts, challengeReason, scripts: { inspect: INSPECT_SCRIPT, settings: SETTINGS_SCRIPT, disclosure: DISCLOSURE_SCRIPT, withdrawal: WITHDRAW_SCRIPT } };
+module.exports = { scanSite, browserPath, evaluateChecks, inspectAfterPageInteraction, probeWithdrawal, firedRequest, trackingEndpoints, trackingScriptLoads, advertisingEndpoints, thirdPartyHosts, challengeReason, scripts: { inspect: INSPECT_SCRIPT, settings: SETTINGS_SCRIPT, disclosure: DISCLOSURE_SCRIPT, withdrawal: WITHDRAW_SCRIPT } };

@@ -1,6 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { evaluateChecks, inspectAfterPageInteraction, firedRequest, trackingEndpoints, trackingScriptLoads, advertisingEndpoints, thirdPartyHosts, challengeReason, scripts } = require('../src/scanner');
+const { evaluateChecks, inspectAfterPageInteraction, probeWithdrawal, firedRequest, trackingEndpoints, trackingScriptLoads, advertisingEndpoints, thirdPartyHosts, challengeReason, scripts } = require('../src/scanner');
+
+test('Zeitlimit bei der Widerrufsprüfung verwirft nicht den gesamten Scan', async () => {
+  const cdp = { send: async () => { throw new Error('Runtime.evaluate: Zeitüberschreitung'); } };
+  const withdrawal = await probeWithdrawal(cdp);
+  assert.equal(withdrawal.worked, null);
+  assert.match(withdrawal.evidence, /Zeitüberschreitung/);
+  await assert.rejects(probeWithdrawal(cdp, { aborted: true }), /Zeitüberschreitung/);
+});
 
 test('spät geladener Banner wird nach einem Scroll-Zeitlimit erneut erkannt', { timeout: 10000 }, async () => {
   let inspections = 0;
