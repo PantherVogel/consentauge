@@ -328,6 +328,22 @@ const SETTINGS_SCRIPT = `(() => {
       };
     }
   }
+  const cookieFirst = [...document.querySelectorAll('.cookiefirst-root')].find(el => {
+    const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+    return rect.width > 5 && rect.height > 5 && style.display !== 'none' && style.visibility !== 'hidden';
+  });
+  if (cookieFirst) {
+    const categorySwitches = [...cookieFirst.querySelectorAll('[data-testid="categorySwitch"][role="checkbox"]')].filter(el => {
+      const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+      return !el.disabled && el.getAttribute('aria-disabled') !== 'true' &&
+        rect.width > 5 && rect.height > 5 && style.display !== 'none' && style.visibility !== 'hidden';
+    });
+    if (categorySwitches.length) return {
+      text: (cookieFirst.innerText || '').slice(0, 20000),
+      controls: categorySwitches.map(el => (el.getAttribute('aria-label') || '').trim()).filter(Boolean),
+      categoryCount: categorySwitches.length, serviceCount: 0
+    };
+  }
   function all(root, depth = 0) {
     const items = [...root.querySelectorAll('*')];
     if (depth < 2) for (const el of items) if (el.shadowRoot) items.push(...all(el.shadowRoot, depth + 1));
@@ -724,10 +740,12 @@ function textContrast(button) {
 }
 
 function buttonParity(accept, reject) {
+  const width = reject.rect.width / Math.max(1, accept.rect.width);
+  const height = reject.rect.height / Math.max(1, accept.rect.height);
   const area = reject.rect.width * reject.rect.height / Math.max(1, accept.rect.width * accept.rect.height);
   const font = reject.fontSize / Math.max(1, accept.fontSize);
   const opacity = reject.opacity / Math.max(.01, accept.opacity);
-  if (![area, font, opacity].every(Number.isFinite) || area <= 0 || font <= 0 || opacity <= 0) {
+  if (![width, height, area, font, opacity].every(Number.isFinite) || width <= 0 || height <= 0 || area <= 0 || font <= 0 || opacity <= 0) {
     return { status: 'unknown', evidence: 'Größe, Schrift oder Sichtbarkeit der beiden Buttons konnte nicht zuverlässig gemessen werden.' };
   }
   const acceptTone = rgbColor(accept.background), rejectTone = rgbColor(reject.background);
@@ -741,7 +759,7 @@ function buttonParity(accept, reject) {
   const acceptContrast = textContrast(accept), rejectContrast = textContrast(reject);
   const poorReadability = rejectContrast !== null && rejectContrast < 3 &&
     (acceptContrast === null || acceptContrast >= 3);
-  const clearDisadvantage = area < .55 || font < .8 || opacity < .65 || poorReadability;
+  const clearDisadvantage = area < .55 || (area < .7 && strongFillDifference) || font < .8 || opacity < .65 || poorReadability;
   const moderateDisadvantage = area < .85 || font < .95 || opacity < .9 || strongFillDifference ||
     (rejectContrast !== null && acceptContrast !== null && rejectContrast < acceptContrast * .65);
   const status = clearDisadvantage ? 'fail' : moderateDisadvantage ? 'notice' : 'pass';
@@ -750,7 +768,7 @@ function buttonParity(accept, reject) {
     strongFillDifference ? 'Akzeptieren ist optisch stärker hervorgehoben; Gestaltungshinweis zur Sichtbarkeit von Ablehnen.' :
     status === 'notice' ? 'Leichter Unterschied in Größe, Schrift oder Sichtbarkeit; Gestaltungshinweis.' :
     'Beide Optionen sind ausreichend gut sichtbar; gleiche Farben sind nicht erforderlich.';
-  return { status, evidence: `Ablehnen gegenüber Akzeptieren: ${Math.round(area * 100)} % Fläche, ${Math.round(font * 100)} % Schriftgröße. ${styling}` };
+  return { status, evidence: `Ablehnen gegenüber Akzeptieren: ${Math.round(width * 100)} % Breite, ${Math.round(height * 100)} % Höhe, ${Math.round(area * 100)} % Fläche, ${Math.round(font * 100)} % Schriftgröße. ${styling}` };
 }
 
 function challengeReason(snapshot, documentStatus) {
@@ -1080,7 +1098,9 @@ async function scanSite(url, { interaction = true, signal } = {}) {
           openedTargets.add(target.text);
           if (!await clickRect(cdp, target.rect)) break;
           await delay(450, undefined, { signal });
-          currentSettings = await evaluate(cdp, SETTINGS_SCRIPT);
+          const openedSettings = await evaluate(cdp, SETTINGS_SCRIPT);
+          if ((openedSettings?.categoryCount || 0) + (openedSettings?.serviceCount || 0) >
+              (currentSettings?.categoryCount || 0) + (currentSettings?.serviceCount || 0)) currentSettings = openedSettings;
           const openedList = await evaluate(cdp, DISCLOSURE_SCRIPT);
           currentDisclosure = { ...openedList,
             cookieCount: Math.max(currentDisclosure.cookieCount || 0, openedList?.cookieCount || 0),

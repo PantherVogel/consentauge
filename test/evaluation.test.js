@@ -188,6 +188,9 @@ test('Button-Farben allein sind kein Fehler; klar schlechtere Lesbarkeit oder Gr
   assert.equal(parity({ background: 'rgb(255, 255, 255)', color: 'rgb(245, 245, 245)' }).status, 'fail');
   assert.match(parity({ background: 'rgb(255, 255, 255)', color: 'rgb(245, 245, 245)' }).evidence, /deutlich schlechter lesbar/);
   assert.equal(parity({ rect: { width: 70, height: 35 } }).status, 'fail');
+  const shorter = parity({ rect: { width: 150, height: 24 }, background: 'rgb(255, 255, 255)', color: 'rgb(22, 45, 115)' });
+  assert.equal(shorter.status, 'fail');
+  assert.match(shorter.evidence, /100 % Breite, 60 % Höhe, 60 % Fläche/);
 });
 
 test('Fehlender Widerrufslink nach dem Akzeptieren ist nicht erfüllt', () => {
