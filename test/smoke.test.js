@@ -207,7 +207,7 @@ test('TCF-Anbieterliste und Zweckliste in getrennten Usercentrics-Ansichten werd
 test('Usercentrics-Kategorien und Services in getrennten Registerkarten werden erkannt', { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 90000 }, async () => {
   const page = `<!doctype html><html lang="de"><head><title>Consent-Listen</title></head><body><main>Testseite</main><div id="cmp-host"></div><script>
     const root=document.querySelector('#cmp-host').attachShadow({mode:'open'});
-    root.innerHTML='<div role="dialog"><h2>Privatsphäre-Einstellungen</h2><p>Wir verwenden Cookies und bitten um Einwilligung.</p><button id="accept">Alle akzeptieren</button><button id="reject">Ablehnen</button><button id="open">Einstellungen</button><div id="details" hidden><div id="uc-tab-list" role="tablist"><button role="tab" aria-controls="uc-panel-categories" aria-selected="true">Kategorien</button><button role="tab" aria-controls="uc-panel-services" aria-selected="false">Services</button></div><div id="uc-panel-categories" role="tabpanel"><div data-testid="uc-expandable-card"><div role="heading">Marketing</div></div><div data-testid="uc-expandable-card"><div role="heading">Statistik</div></div></div><div id="uc-panel-services" role="tabpanel" hidden><div data-testid="uc-expandable-card"><div role="heading">Google Analytics</div></div><div data-testid="uc-expandable-card"><div role="heading">Microsoft Clarity</div></div></div></div></div>';
+    root.innerHTML='<div role="dialog"><h2>Privatsphäre-Einstellungen</h2><p>Wir verwenden Cookies und bitten um Einwilligung.</p><button id="accept">Alle akzeptieren</button><button id="reject">Deny</button><button id="open">Einstellungen</button><div id="details" hidden><div id="uc-tab-list" role="tablist"><button role="tab" aria-controls="uc-panel-categories" aria-selected="true">Kategorien</button><button role="tab" aria-controls="uc-panel-services" aria-selected="false">Services</button></div><div id="uc-panel-categories" role="tabpanel"><div data-testid="uc-expandable-card"><div role="heading">Marketing</div></div><div data-testid="uc-expandable-card"><div role="heading">Statistik</div></div></div><div id="uc-panel-services" role="tabpanel" hidden><div data-testid="uc-expandable-card"><div role="heading">Google Analytics</div></div><div data-testid="uc-expandable-card"><div role="heading">Microsoft Clarity</div></div></div></div></div>';
     if(localStorage.getItem('choice'))root.querySelector('[role="dialog"]').remove();
     for(const id of ['accept','reject'])root.querySelector('#'+id)?.addEventListener('click',()=>{localStorage.setItem('choice',id);root.querySelector('[role="dialog"]').remove()});
     root.querySelector('#open')?.addEventListener('click',()=>root.querySelector('#details').hidden=false);
@@ -220,6 +220,8 @@ test('Usercentrics-Kategorien und Services in getrennten Registerkarten werden e
     const disclosure = result.checks.find(check => check.id === 'disclosure');
     assert.equal(disclosure.status, 'pass', disclosure.evidence);
     assert.match(disclosure.evidence, /Cookie-Kategorien mit 2 Einträgen.*Services mit 2 Einträgen/);
+    const buttons = result.checks.find(check => check.id === 'buttons');
+    assert.equal(buttons.status, 'pass', buttons.evidence);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 

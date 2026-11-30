@@ -24,6 +24,20 @@ test('spät geladener Banner wird nach einem Scroll-Zeitlimit erneut erkannt', {
   assert.equal(inspections, 4);
 });
 
+test('eine zunächst leere Seite wird vor der Bannerbewertung weiter beobachtet', { timeout: 10000 }, async () => {
+  let inspections = 0;
+  const cdp = { send: async (_method, params) => {
+    if (params.expression !== scripts.inspect) throw new Error('Die leere Seite darf noch nicht gescrollt werden.');
+    inspections++;
+    return { result: { value: inspections < 4 ? { banner: false, contentReady: false, pageText: '' } :
+      { banner: true, element: { tag: 'DIV' } } } };
+  } };
+  const snapshot = await inspectAfterPageInteraction(cdp);
+  assert.equal(snapshot.banner, true);
+  assert.equal(inspections, 4);
+  assert.match(challengeReason({ banner: false, contentReady: false, pageText: '' }, 200), /blieb.*leer/);
+});
+
 test('Browser-Skripte sind syntaktisch gültig', () => {
   for (const script of Object.values(scripts)) assert.doesNotThrow(() => new Function(script));
 });
@@ -36,6 +50,17 @@ test('geladene CMP ohne sichtbaren Dialog wird nicht als fehlender Banner bewert
   assert.equal(banner.status, 'unknown');
   assert.match(banner.evidence, /belegt nicht, dass Besuchende keinen Banner sehen/);
   assert.equal(checks.find(check => check.id === 'trackers').status, 'unknown');
+});
+
+test('Zeitlimit in der interaktiven Prüfung macht Buttons unklar statt fehlerhaft', () => {
+  const button = { rect: { width: 130, height: 42 }, fontSize: 16, opacity: 1 };
+  const checks = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' },
+    accept: { ...button, text: 'Accept All' }, reject: { ...button, text: 'Deny' }, finalUrl: 'https://www.miltenyibiotec.com/AT-en/' },
+  initialRequests: [], legalViews: {}, interaction: true,
+  accept: { worked: null, reason: 'Zeitüberschreitung' }, reject: { worked: null, reason: 'Zeitüberschreitung' },
+  settingsProbeError: 'Runtime.evaluate: Zeitüberschreitung' });
+  assert.equal(checks.find(check => check.id === 'buttons').status, 'unknown');
+  assert.match(checks.find(check => check.id === 'granularity').evidence, /Zeitüberschreitung/);
 });
 
 test('Tag-Manager-Laden zählt nicht als Tracking-Event, GA4 Collect schon', () => {

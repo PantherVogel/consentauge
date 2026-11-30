@@ -227,7 +227,12 @@ const INSPECT_SCRIPT = `(() => {
       if (window.UC_UI?.isInitialized?.()) cmpRuntime = { provider: 'Usercentrics', consentRequired: window.UC_UI.isConsentRequired?.() };
     } catch {}
     const cmpHint = !!cmpRuntime || frames.length > 0 || [...document.querySelectorAll('script,aside,[id],[class]')].some(x => cmpPattern.test((x.src || '') + ' ' + x.id + ' ' + (typeof x.className === 'string' ? x.className : ''))) || [...document.querySelectorAll('button,[role="button"]')].some(x => /cookie.{0,25}(einstellung|settings)|consent.{0,25}(settings|widerruf)/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.title || '')));
-    return { banner: false, cmpHint, cmpRuntime, frameHint: frames.some(visible), pageTitle: document.title, pageText: (document.body?.innerText || '').slice(0, 1800), finalUrl: location.href, legalLinks };
+    const bodyText = (document.body?.innerText || '').trim();
+    const main = document.querySelector('main,[role="main"]');
+    const mainText = (main?.innerText || '').trim();
+    return { banner: false, cmpHint, cmpRuntime, frameHint: frames.some(visible), pageTitle: document.title,
+      pageText: bodyText.slice(0, 1800), contentReady: main ? mainText.length >= 80 : bodyText.length >= 80,
+      finalUrl: location.href, legalLinks };
   }
   const buttonData = best.actions.map(el => {
     const text = (el.innerText || el.value || el.getAttribute('aria-label') || el.title || '').trim().replace(/\\s+/g, ' ').slice(0, 120);
@@ -243,7 +248,7 @@ const INSPECT_SCRIPT = `(() => {
   function find(regex) { return buttonData.find(b => regex.test(b.text)); }
   const largest = candidates => candidates.sort((a, b) => b.rect.width * b.rect.height - a.rect.width * a.rect.height)[0];
   const accept = largest(buttonData.filter(b => (/alle akzeptieren|alles akzeptieren|akzeptiere alle|akzeptieren|annehmen|accept all|accept|allow all|agree to all|alle zulassen|zustimmen|i agree|accepter tout/i.test(b.text) || /^ok(?:ay)?$/i.test(b.text)) && !/nicht|ablehnen|reject|decline|ohne|nur|only|notwendig|erforderlich|essenziel|essential|necessary/i.test(b.text)));
-  const reject = largest(buttonData.filter(b => /alle ablehnen|alles ablehnen|ablehnen|reject all|reject|deny all|decline|nur notwendige|nur erforderliche|nur essenzielle|only necessary|only essential|continue without|ohne zustimmung|refuse all|tout refuser/i.test(b.text)));
+  const reject = largest(buttonData.filter(b => /alle ablehnen|alles ablehnen|ablehnen|reject all|reject|\\bdeny\\b|decline|nur notwendige|nur erforderliche|nur essenzielle|only necessary|only essential|continue without|ohne zustimmung|refuse all|tout refuser/i.test(b.text)));
   const settingsPattern = /einstellungen|settings|preferences|präferenzen|anpassen|customi[sz]e|optionen|manage|verwalten|auswahl|konfigurieren/i;
   const settings = find(settingsPattern);
   const viewportArea = innerWidth * innerHeight;
@@ -353,7 +358,8 @@ const SETTINGS_SCRIPT = `(() => {
     if (depth < 2) for (const el of items) if (el.shadowRoot) items.push(...all(el.shadowRoot, depth + 1));
     return items;
   }
-  const nodes = all(document);
+  const usercentricsRoot = document.querySelector('#usercentrics-root');
+  const nodes = usercentricsRoot?.children.length ? [usercentricsRoot, ...all(usercentricsRoot)] : all(document);
   const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 5 && r.height > 5 && s.display !== 'none' && s.visibility !== 'hidden' && !el.closest('[inert],[aria-hidden="true"]'); };
   const panels = nodes.filter(el => !el.matches('html,body') && el.matches('[role="dialog"],dialog,[id*="consent" i],[id*="cookie" i],[class*="consent" i],[class*="cookie" i],[id*="uc-" i],[class*="cmp" i],#ccm-control-panel')).filter(visible).sort((a,b) => {
     const toggles = el => el.querySelectorAll('input[type="checkbox"], [role="switch"], [aria-checked]').length;
@@ -393,7 +399,8 @@ const DISCLOSURE_SCRIPT = `(() => {
     if (depth < 2) for (const el of items) if (el.shadowRoot) items.push(...all(el.shadowRoot, depth + 1));
     return items;
   }
-  const nodes = all(document);
+  const usercentricsRoot = document.querySelector('#usercentrics-root');
+  const nodes = usercentricsRoot?.children.length ? [usercentricsRoot, ...all(usercentricsRoot)] : all(document);
   const consentManager = nodes.find(el => el.matches('.wt-consent-manager') && visible(el));
   if (consentManager) {
     const items = all(consentManager);
@@ -782,6 +789,7 @@ function challengeReason(snapshot, documentStatus) {
   if (/human verification|just a moment|attention required|access denied|security check|bot detection|captcha|mensch.*(prüf|verifiz)|sicherheitsüberprüfung/i.test(title)) return `Zugriffsschutz statt Zielseite geladen: ${title}.`;
   if (/lassen sie uns prüfen, ob sie ein mensch sind|wir prüfen, ob ihre verbindung.{0,60}sicher ist|verify you are human|checking your browser|captcha|ungewöhnliche aktivität/i.test(body)) return 'Zugriffsschutz/CAPTCHA statt Zielseite geladen.';
   if (documentStatus === 403 || documentStatus === 429 || documentStatus === 503) return `Zielseite antwortet mit HTTP ${documentStatus}; Bannerprüfung nicht möglich.`;
+  if (snapshot.contentReady === false && body.trim().length < 30) return 'Zielseite blieb im Prüf-Browser leer; Banner und Buttons konnten nicht beurteilt werden.';
   return '';
 }
 
@@ -801,6 +809,12 @@ async function inspectAfterPageInteraction(cdp, signal) {
     snapshot = await inspect(cdp);
     if (snapshot.banner) return snapshot;
     await delay(800, undefined, { signal });
+  }
+  // Some client-rendered pages show an empty viewport well after navigation finishes.
+  for (let attempt = 0; attempt < 12 && snapshot.contentReady === false && !snapshot.banner; attempt++) {
+    await delay(1500, undefined, { signal });
+    snapshot = await inspect(cdp);
+    if (snapshot.banner) return snapshot;
   }
   const scrollable = await evaluate(cdp, 'document.documentElement.scrollHeight > innerHeight + 150');
   if (scrollable) {
@@ -985,7 +999,7 @@ async function actionTest(cdp, url, key, signal) {
   return { worked: true, reason: reopened.worked ? 'Banner verschwindet; die Consent-Einstellungen lassen sich nach dem Neuladen erneut öffnen.' : 'Banner verschwindet; die Speicherung war nicht verifizierbar.', postRequests: requestsAfterReject };
 }
 
-function evaluateChecks({ snapshot, initialRequests, rejectedRequests = [], settings, settingsOpenedVia, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction }) {
+function evaluateChecks({ snapshot, initialRequests, rejectedRequests = [], settings, settingsOpenedVia, settingsProbeError, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction }) {
   const initial = summarizeRequests(initialRequests, snapshot.finalUrl);
   const afterReject = summarizeRequests(rejectedRequests, snapshot.finalUrl, true);
   const cmpUnobserved = !snapshot.banner && (snapshot.cmpHint || snapshot.frameHint || snapshot.scrollInteractionFailed);
@@ -1025,7 +1039,7 @@ function evaluateChecks({ snapshot, initialRequests, rejectedRequests = [], sett
   const disclosed = disclosureProbe?.serviceCount > 0 && disclosureProbe?.cookieCount > 0;
   checks.push(check('disclosure', 'Listen für Services und Cookies vorhanden', disclosed ? 'pass' : 'unknown',
     disclosed ? `CMP zeigt eine Liste für ${disclosureProbe.cookieKind || 'Cookies/Zwecke'} mit ${disclosureProbe.cookieCount} ${disclosureProbe.cookieCount === 1 ? 'Eintrag' : 'Einträgen'} und eine Liste für ${disclosureProbe.serviceKind || 'Anbieter/Services'} mit ${disclosureProbe.serviceCount} ${disclosureProbe.serviceCount === 1 ? 'Eintrag' : 'Einträgen'}. Die Vollständigkeit wird nicht bewertet.` :
-      disclosureProbe?.panelFound ? `Geöffnete CMP-Details: ${disclosureProbe?.serviceCount || 0} Anbieter-/Service-Einträge und ${disclosureProbe?.cookieCount || 0} Cookie-/Zweck-Einträge erkannt; fehlende Liste manuell prüfen.` : 'CMP-Details konnten nicht geöffnet oder gelesen werden.'));
+      disclosureProbe?.panelFound ? `Geöffnete CMP-Details: ${disclosureProbe?.serviceCount || 0} Anbieter-/Service-Einträge und ${disclosureProbe?.cookieCount || 0} Cookie-/Zweck-Einträge erkannt; fehlende Liste manuell prüfen.` : settingsProbeError ? `CMP-Details konnten technisch nicht gelesen werden: ${settingsProbeError}.` : 'CMP-Details konnten nicht geöffnet oder gelesen werden.'));
   const links = snapshot.bannerLegalLinks || [];
   const legal = ['imprint', 'privacy'].map(kind => links.find(x => x.kind === kind && x.clickable));
   const legalLinksStatus = cmpUnobserved ? 'unknown' : legal.every(Boolean) ? 'pass' : 'fail';
@@ -1036,7 +1050,7 @@ function evaluateChecks({ snapshot, initialRequests, rejectedRequests = [], sett
   const granular = settings?.categoryCount || settings?.serviceCount ? 'pass' : 'unknown';
   checks.push(check('granularity', 'Granulare Auswahl möglich', granular, settings && (settings.categoryCount || settings.serviceCount) ?
     `${settingsOpenedVia ? `Über „${settingsOpenedVia}“ erreichbar: ` : ''}${settings.categoryCount} Kategorie-Schalter und ${settings.serviceCount} Service-Schalter erkannt.` :
-    cmpUnobserved ? 'CMP-Einstellungen im Test-Browser nicht sichtbar.' : interaction ? 'Keine granulare Auswahl in den geprüften Banner-Ansichten verifiziert; manuell prüfen.' : 'Interaktive Prüfung deaktiviert.'));
+    cmpUnobserved ? 'CMP-Einstellungen im Test-Browser nicht sichtbar.' : settingsProbeError ? `CMP-Einstellungen konnten technisch nicht gelesen werden: ${settingsProbeError}.` : interaction ? 'Keine granulare Auswahl in den geprüften Banner-Ansichten verifiziert; manuell prüfen.' : 'Interaktive Prüfung deaktiviert.'));
   const withdrawStatus = !interaction || !snapshot.banner ? 'unknown' : withdrawal?.worked ? 'pass' :
     withdrawal?.worked === false ? 'fail' : 'unknown';
   checks.push(check('withdrawal', 'Einwilligung einfach widerrufbar', withdrawStatus, withdrawal?.evidence || (withdrawalLink ? `Link „${withdrawalLink.text}“ ${withdrawalLink.clickable ? 'im Test-Browser anklickbar' : 'vorhanden, aber nicht frei anklickbar'}; Öffnung nach Zustimmung nicht geprüft.` : interaction ? 'Kein Einstellungslink nach Zustimmung verifiziert.' : 'Interaktive Prüfung deaktiviert.')));
@@ -1079,11 +1093,12 @@ async function scanSite(url, { interaction = true, signal } = {}) {
     let withdrawalLink = null;
     try { withdrawalLink = await evaluate(cdp, WITHDRAW_SCRIPT); }
     catch (error) { if (signal?.aborted) throw error; }
-    let settings = null, disclosureProbe = null, settingsOpenedVia = null;
+    let settings = null, disclosureProbe = null, settingsOpenedVia = null, settingsProbeError = null;
     if (interaction && snapshot.banner) {
       stage = 'Einstellungen prüfen';
       const candidateLabels = [...new Set((snapshot.settingsCandidates?.length ? snapshot.settingsCandidates : snapshot.settings ? [snapshot.settings] : []).map(button => button.text))];
       for (let index = 0; index < candidateLabels.length; index++) {
+        try {
         const current = index ? await resetConsent(cdp, url, signal) : snapshot;
         const candidate = current.settingsCandidates?.find(button => button.text === candidateLabels[index]) ||
           (current.settings?.text === candidateLabels[index] ? current.settings : null);
@@ -1119,6 +1134,14 @@ async function scanSite(url, { interaction = true, signal } = {}) {
         if ((currentDisclosure?.cookieCount || 0) + (currentDisclosure?.serviceCount || 0) > (disclosureProbe?.cookieCount || 0) + (disclosureProbe?.serviceCount || 0)) disclosureProbe = currentDisclosure;
         else if (!disclosureProbe && currentDisclosure?.panelFound) disclosureProbe = currentDisclosure;
         if (settings?.categoryCount && disclosureProbe?.serviceCount && disclosureProbe?.cookieCount) break;
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          settingsProbeError = error.message;
+          if (/Zeitüberschreitung/.test(error.message)) {
+            try { await cdp.send('Runtime.terminateExecution', {}, 2500); } catch {}
+          }
+          break;
+        }
       }
     }
     const legalViews = {};
@@ -1150,6 +1173,7 @@ async function scanSite(url, { interaction = true, signal } = {}) {
     }
     let accept = null, reject = null, withdrawal = null, cookies = [];
     if (interaction && snapshot.banner) {
+      try {
       stage = 'Akzeptieren testen';
       let beforeAccept = await resetConsent(cdp, url, signal);
       if (!beforeAccept.banner) beforeAccept = await resetConsent(cdp, url, signal);
@@ -1194,9 +1218,15 @@ async function scanSite(url, { interaction = true, signal } = {}) {
         await rejectSession.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
         reject = await actionTest(rejectSession.cdp, url, 'reject', signal);
       } finally { await rejectSession.stop(); }
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        accept ||= { worked: null, reason: `Interaktive Prüfung technisch abgebrochen: ${error.message}.` };
+        reject ||= { worked: null, reason: `Interaktive Prüfung technisch abgebrochen: ${error.message}.` };
+        phase = 'other';
+      }
     }
     const rejectedRequests = reject?.postRequests || [];
-    const checks = evaluateChecks({ snapshot, initialRequests, rejectedRequests, settings, settingsOpenedVia, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction });
+    const checks = evaluateChecks({ snapshot, initialRequests, rejectedRequests, settings, settingsOpenedVia, settingsProbeError, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction });
     return { url, finalUrl: snapshot.finalUrl, title: snapshot.pageTitle, checkedAt: new Date().toISOString(), checks,
       screenshot, bannerText: snapshot.bannerText || '', buttons: snapshot.buttons || [],
       diagnostics: { initialTrackingEndpoints: trackingEndpoints(initialRequests), initialTrackingScripts: trackingScriptLoads(initialRequests), initialAdRequests: advertisingEndpoints(initialRequests),
