@@ -789,8 +789,8 @@ function challengeReason(snapshot, documentStatus) {
   if (snapshot.banner) return '';
   const title = snapshot.pageTitle || '';
   const body = snapshot.pageText || '';
-  if (/human verification|just a moment|attention required|access denied|security check|bot detection|captcha|mensch.*(prüf|verifiz)|sicherheitsüberprüfung/i.test(title)) return `Zugriffsschutz statt Zielseite geladen: ${title}.`;
-  if (/lassen sie uns prüfen, ob sie ein mensch sind|wir prüfen, ob ihre verbindung.{0,60}sicher ist|verify you are human|checking your browser|captcha|ungewöhnliche aktivität/i.test(body)) return 'Zugriffsschutz/CAPTCHA statt Zielseite geladen.';
+  if (/human verification|just a moment|attention required|access denied|security check|bot detection|captcha|mensch.*(prüf|verifiz)|sicherheitsüberprüfung/i.test(title)) return `Der Prüf-Browser erhielt einen Zugriffsschutz statt der Zielseite: ${title}.`;
+  if (/lassen sie uns prüfen, ob sie ein mensch sind|wir prüfen, ob ihre verbindung.{0,60}sicher ist|verify you are human|checking your browser|captcha|ungewöhnliche aktivität/i.test(body)) return 'Der Prüf-Browser erhielt einen Zugriffsschutz/CAPTCHA statt der Zielseite.';
   if (documentStatus === 403 || documentStatus === 429 || documentStatus === 503) return `Zielseite antwortet mit HTTP ${documentStatus}; Bannerprüfung nicht möglich.`;
   if (snapshot.contentReady === false && body.trim().length < 30) return 'Zielseite blieb im Prüf-Browser leer; Banner und Buttons konnten nicht beurteilt werden.';
   return '';
