@@ -3,6 +3,42 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const { scanSite, browserPath } = require('../src/scanner');
 
+test('Usercentrics-Dialog: Accept All, Deny und Privacy settings im Footer',
+  { skip: !browserPath() || process.env.RUN_BROWSER_SMOKE !== '1', timeout: 120000 }, async () => {
+    const page = `<!doctype html><html lang="en"><head><title>Consent example</title><style>
+      body{min-height:1300px;font:16px Arial}main{min-height:650px}footer{margin-top:250px}
+      #uc-center-container{position:fixed;top:20%;left:28%;width:44%;padding:24px;background:white;box-shadow:0 0 0 100vmax #0008;z-index:20}
+      button{padding:12px 22px;margin:6px}
+    </style></head><body><main><h1>Research products</h1><p>This page has enough visible content to verify the consent controls in the automated browser and to keep the page fully rendered during every new visit.</p></main>
+      <footer><button id="reopen">Privacy settings</button><a href="/impressum">Legal notes</a> <a href="/datenschutz">Privacy Statement</a></footer>
+      <div id="usercentrics-root"></div><template id="cmp-template"><style>
+        #uc-center-container{position:fixed;top:20%;left:28%;width:44%;padding:24px;background:white;box-shadow:0 0 0 100vmax #0008;z-index:20}
+        button{padding:12px 22px;margin:6px}
+      </style><div id="uc-center-container" role="dialog"><h2>Privacy Settings</h2>
+        <p>We use cookies and similar technologies. Please choose your consent preferences.</p>
+        <a href="/impressum">Legal notes</a> <a href="/datenschutz">Privacy Statement</a>
+        <button id="deny">Deny</button><button id="accept">Accept All</button>
+      </div></template><script>
+      const root=document.getElementById('usercentrics-root').attachShadow({mode:'open'});
+      root.append(document.getElementById('cmp-template').content.cloneNode(true));
+      const dialog=root.querySelector('#uc-center-container');
+      function update(){dialog.style.display='none'}
+      for(const id of ['accept','deny'])root.getElementById(id).onclick=()=>{localStorage.setItem('choice',id);update()};
+      document.getElementById('reopen').onclick=()=>{dialog.style.display='block'};update();
+      </script></body></html>`;
+    const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(page); });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
+      const checks = Object.fromEntries(result.checks.map(check => [check.id, check]));
+      assert.equal(checks.banner.status, 'pass');
+      assert.match(checks.banner.evidence, /Privacy settings/);
+      assert.equal(checks.buttons.status, 'pass', checks.buttons.evidence);
+      assert.equal(checks.withdrawal.status, 'pass', checks.withdrawal.evidence);
+      assert.match(checks.withdrawal.evidence, /Privacy settings/);
+    } finally { await new Promise(resolve => server.close(resolve)); }
+  });
+
 const html = `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Testseite</title><style>
 body{min-height:2000px;font-family:Arial;margin:0;padding:30px}footer{margin-top:1200px}.cmp{position:fixed;bottom:0;left:0;width:100%;background:#fff;padding:20px;box-shadow:0 -3px 20px #888;z-index:20}.cmp button{background:#263ea1;color:white;border:0;padding:12px 20px;font-size:14px;margin:5px}.settings{display:none;position:fixed;top:25%;left:30%;background:#fff;box-shadow:0 0 0 100vmax #0007;padding:20px;z-index:30}.settings.visible{display:block}.settings label{display:block;margin:15px}
 </style></head><body><h1>Testseite</h1><main><p>Dies ist ein sichtbarer längerer Testtext für die Prüfung der Rechtstexte.</p></main><footer><a href="/impressum">Impressum</a> <a href="/datenschutz">Datenschutz</a> <button id="withdraw" style="display:none">Datenschutzeinstellungen</button></footer><div class="cmp" id="cookie-banner"><strong>Cookie Consent Banner</strong><p>Wir verwenden Cookies und fragen nach Ihrer Einwilligung.</p><button id="accept">Alle akzeptieren</button><button id="reject">Alle ablehnen</button><button id="settings">Einstellungen</button><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a></div><div class="settings" id="cookie-settings"><h2>Cookie Einstellungen</h2><label><input type="checkbox"> Statistik</label><label><input type="checkbox"> Marketing</label><dl><dt>demo_analytics</dt><dd>Anbieter: <a href="/datenschutz">Demo Service</a></dd></dl><button id="close">Schließen</button></div><script>

@@ -282,7 +282,10 @@ const INSPECT_SCRIPT = `(() => {
     bannerCoverage: Math.min(1, best.el.getBoundingClientRect().width * best.el.getBoundingClientRect().height / (innerWidth * innerHeight)),
     blockingOverlayCoverage,
     scrollLocked: ['hidden', 'clip'].includes(getComputedStyle(document.body).overflow) || ['hidden', 'clip'].includes(getComputedStyle(document.documentElement).overflow),
-    buttons: buttonData.slice(0, 12).map(plain), element: { tag: best.el.tagName, id: best.el.id, className: String(best.el.className).slice(0, 160) } };
+    buttons: buttonData.slice(0, 12).map(plain), element: { tag: best.el.tagName, id: best.el.id,
+      shadow: best.el.getRootNode() !== document, shadowHostId: best.el.getRootNode().host?.id || '',
+      shadowHostDirect: best.el.getRootNode().host?.getRootNode() === document,
+      className: String(best.el.className).slice(0, 160) } };
 })()`;
 
 const LEGAL_VISIBILITY_SCRIPT = `(() => {
@@ -535,7 +538,7 @@ const DISCLOSURE_SCRIPT = `(() => {
 })()`;
 
 const WITHDRAW_SCRIPT = `(() => {
-  const pattern = /cookie.{0,25}(einstellung|settings|preferences|auswahl)|manage\\s+(?:your\\s+|my\\s+)?cookies?|consent.{0,25}(settings|widerruf)|einwilligung.{0,25}(widerrufen|ändern|einstellung)|datenschutz.{0,15}einstellung/i;
+  const pattern = /cookie.{0,25}(einstellung|settings|preferences|auswahl)|manage\\s+(?:your\\s+|my\\s+)?cookies?|consent.{0,25}(settings|widerruf)|privacy.{0,20}(settings|preferences)|einwilligung.{0,25}(widerrufen|ändern|einstellung)|datenschutz.{0,15}einstellung/i;
   function all(root, depth = 0) {
     const controls = [...root.querySelectorAll('a,button,[role="button"],.ot-sdk-show-settings')];
     if (depth < 2) for (const el of root.querySelectorAll('*')) if (el.shadowRoot) controls.push(...all(el.shadowRoot, depth + 1));
@@ -847,32 +850,7 @@ async function inspectAfterPageInteraction(cdp, signal) {
   }
   return scrollInteractionFailed ? { ...snapshot, scrollInteractionFailed: true } : snapshot;
 }
-async function consentState(cdp, url) {
-  const pattern = /cookie|consent|privacy|choice|opt[-_]?|cmp|didomi|onetrust|usercentrics|euconsent|tcf/i;
-  const state = {};
-  try {
-    const host = new URL(url).hostname;
-    const allCookies = (await cdp.send('Network.getAllCookies')).cookies || [];
-    for (const cookie of allCookies) if (pattern.test(cookie.name) && (host === cookie.domain.replace(/^\./, '') || host.endsWith(`.${cookie.domain.replace(/^\./, '')}`))) state[`cookie:${cookie.name}`] = cookie.value;
-  } catch {}
-  try {
-    const local = await evaluate(cdp, `(() => {
-      const pattern = /cookie|consent|privacy|choice|opt[-_]?|cmp|didomi|onetrust|usercentrics|euconsent|tcf/i;
-      const result = {};
-      for (const store of [localStorage, sessionStorage]) for (let i = 0; i < store.length; i++) {
-        const key = store.key(i);
-        if (pattern.test(key)) result[key] = store.getItem(key);
-      }
-      return result;
-    })()`);
-    Object.assign(state, local || {});
-  } catch {}
-  return state;
-}
-function persistedConsent(before, after, reloaded) {
-  return Object.keys(after).some(key => before[key] !== after[key] && after[key] === reloaded[key]);
-}
-async function reopenConsent(cdp, signal) {
+async function reopenConsent(cdp, signal, bannerSnapshot) {
   let control = await evaluate(cdp, WITHDRAW_SCRIPT);
   if (!control) {
     await evaluate(cdp, 'window.scrollTo(0, 0)');
@@ -886,27 +864,34 @@ async function reopenConsent(cdp, signal) {
     await delay(300, undefined, { signal });
     control = await evaluate(cdp, WITHDRAW_SCRIPT) || control;
   }
-  const priorSettings = await evaluate(cdp, SETTINGS_SCRIPT);
   if (!control.clickable) return { worked: null, evidence: `„${control.text}“ ist im Test-Browser nicht frei anklickbar.` };
   const clicked = await clickRect(cdp, control.rect);
   if (clicked !== true) return { worked: null, evidence: `„${control.text}“ konnte im Test-Browser nicht geöffnet werden.` };
   let worked = false;
   for (let attempt = 0; attempt < 5 && !worked; attempt++) {
     await delay(attempt ? 450 : 750, undefined, { signal });
-    const reopened = await inspect(cdp);
-    const openedSettings = await evaluate(cdp, SETTINGS_SCRIPT);
-    worked = reopened.banner || (openedSettings?.controls?.length || 0) > (priorSettings?.controls?.length || 0);
+    const quick = await quickBannerVisible(cdp, bannerSnapshot);
+    if (quick === true) { worked = true; break; }
+    if (attempt === 4) {
+      const reopened = await inspect(cdp);
+      const openedSettings = reopened.banner ? null : await evaluate(cdp, SETTINGS_SCRIPT);
+      worked = reopened.banner || (openedSettings?.controls?.length || 0) > 0;
+    }
   }
   if (!worked && await clickVisibleControl(cdp, control)) {
     await delay(650, undefined, { signal });
-    const reopened = await inspect(cdp);
-    const openedSettings = await evaluate(cdp, SETTINGS_SCRIPT);
-    worked = reopened.banner || (openedSettings?.controls?.length || 0) > (priorSettings?.controls?.length || 0);
+    const quick = await quickBannerVisible(cdp, bannerSnapshot);
+    if (quick === true) worked = true;
+    else {
+      const reopened = await inspect(cdp);
+      const openedSettings = reopened.banner ? null : await evaluate(cdp, SETTINGS_SCRIPT);
+      worked = reopened.banner || (openedSettings?.controls?.length || 0) > 0;
+    }
   }
   return { worked, evidence: `„${control.text}“ ${worked ? 'öffnet die Consent-Einstellungen.' : 'öffnet keine erkennbaren Consent-Einstellungen.'}` };
 }
-async function probeWithdrawal(cdp, signal) {
-  try { return await reopenConsent(cdp, signal); }
+async function probeWithdrawal(cdp, signal, bannerSnapshot) {
+  try { return await reopenConsent(cdp, signal, bannerSnapshot); }
   catch (error) {
     if (signal?.aborted) throw error;
     return { worked: null, evidence: /Zeitüberschreitung/.test(error.message) ?
@@ -956,47 +941,85 @@ async function resetConsent(cdp, url, signal) {
   await navigate(cdp, url, signal, 2200);
   return inspectAfterPageInteraction(cdp, signal);
 }
-async function inspectAfterDecision(cdp, signal) {
+async function quickBannerVisible(cdp, before) {
+  const id = before?.element?.id;
+  if (!id || (before.element.shadow && (!before.element.shadowHostId || !before.element.shadowHostDirect))) return null;
+  return evaluate(cdp, `(() => {
+    ${before.element.shadow ? `const host = document.getElementById(${JSON.stringify(before.element.shadowHostId)});
+    if (!host?.shadowRoot) return null;` : ''}
+    const el = ${before.element.shadow
+      ? `host.shadowRoot.getElementById(${JSON.stringify(id)})`
+      : `document.getElementById(${JSON.stringify(id)})`};
+    if (!el) return false;
+    const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+    return rect.width > 12 && rect.height > 12 && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) > .05;
+  })()`);
+}
+async function openViaFooter(cdp, signal) {
+  const control = await evaluate(cdp, WITHDRAW_SCRIPT);
+  if (!control?.clickable || !control.rect || await clickRect(cdp, control.rect) !== true) return null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await delay(attempt ? 500 : 900, undefined, { signal });
+    const opened = await inspect(cdp);
+    if (opened.banner) return { ...opened, triggeredBySettings: control.text };
+  }
+  return null;
+}
+async function inspectAfterDecision(cdp, signal, before) {
   let snapshot;
   for (let attempt = 0; attempt < 8; attempt++) {
     await delay(attempt ? 500 : 1100, undefined, { signal });
-    snapshot = await inspect(cdp);
+    const visible = await quickBannerVisible(cdp, before);
+    snapshot = visible === null ? await inspect(cdp) : { banner: visible };
     if (!snapshot.banner) break;
   }
   return snapshot;
 }
-async function actionTest(cdp, url, key, signal) {
+async function actionTest(cdp, url, key, signal, initialSnapshot = null) {
   const postRequests = [];
   let recording = false;
   if (key === 'reject') cdp.on('Network.requestWillBeSent', params => {
     if (recording && params.request?.url) postRequests.push(params.request.url);
   });
-  let before = await resetConsent(cdp, url, signal);
-  if (!before.banner) before = await resetConsent(cdp, url, signal);
+  let before = initialSnapshot;
+  if (!before) {
+    await navigate(cdp, url, signal, 2800);
+    before = await inspectAfterPageInteraction(cdp, signal);
+  }
+  if (!before.banner && before.cmpHint) before = await openViaFooter(cdp, signal) || before;
+  if (!before.banner) {
+    before = await resetConsent(cdp, url, signal);
+    if (!before.banner && before.cmpHint) before = await openViaFooter(cdp, signal) || before;
+  }
   const button = before[key];
   if (!button) return { worked: before.banner ? false : null, reason: before.banner ? `Schaltfläche „${key === 'accept' ? 'Akzeptieren' : 'Ablehnen'}“ fehlt.` : 'CMP-Banner in dieser Testsitzung nicht geladen.' };
-  const stateBefore = await consentState(cdp, url);
   recording = key === 'reject';
   const clicked = await clickRect(cdp, button.rect);
   if (clicked !== true) { recording = false; return { worked: null, reason: clicked === null ? 'Klickversuch überschritt das Zeitlimit; Funktion nicht verifiziert.' : 'Schaltfläche liegt außerhalb des sichtbaren Bereichs.' }; }
-  let after = await inspectAfterDecision(cdp, signal);
+  let after = await inspectAfterDecision(cdp, signal, before);
   if (after.banner) {
     postRequests.length = 0;
-    if (await clickVisibleControl(cdp, button)) after = await inspectAfterDecision(cdp, signal);
+    if (await clickVisibleControl(cdp, button)) after = await inspectAfterDecision(cdp, signal, before);
   }
   recording = false;
   const dismissed = !after.banner;
   if (!dismissed) return { worked: false, reason: 'Banner bleibt nach Klick sichtbar.' };
-  const requestsAfterReject = postRequests.slice();
-  const stateAfter = await consentState(cdp, url);
-  await navigate(cdp, url, signal, 2800);
-  const reloaded = await inspect(cdp);
-  if (reloaded.banner) return { worked: true, reason: 'Banner verschwindet; nach dem Neuladen erneut sichtbar, Speicherung unklar.', postRequests: requestsAfterReject };
-  const stateReloaded = await consentState(cdp, url);
-  const stored = persistedConsent(stateBefore, stateAfter, stateReloaded);
-  if (stored) return { worked: true, reason: 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.', postRequests: requestsAfterReject };
-  const reopened = await probeWithdrawal(cdp, signal);
-  return { worked: true, reason: reopened.worked ? 'Banner verschwindet; die Consent-Einstellungen lassen sich nach dem Neuladen erneut öffnen.' : 'Banner verschwindet; die Speicherung war nicht verifizierbar.', postRequests: requestsAfterReject };
+  return { worked: true, reason: 'Banner verschwindet nach dem Klick.', postRequests: postRequests.slice(), bannerSnapshot: before };
+}
+async function freshDecision(url, key, signal) {
+  const session = await launch(signal);
+  try {
+    await session.cdp.send('Network.enable');
+    await session.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    const result = await actionTest(session.cdp, url, key, signal);
+    if (key === 'accept' && result.worked) result.withdrawal = await probeWithdrawal(session.cdp, signal, result.bannerSnapshot);
+    return result;
+  } finally { await session.stop(); }
+}
+function decisionAfterRetry(first, retry) {
+  if (retry.worked === true) return { ...retry, reason: `Im zweiten Versuch: ${retry.reason}` };
+  if (first.worked === false && retry.worked === false) return { worked: false, reason: `Beide Versuche: ${first.reason} ${retry.reason}` };
+  return { worked: null, reason: `Erster Versuch: ${first.reason} Zweiter Versuch: ${retry.reason}` };
 }
 
 function evaluateChecks({ snapshot, initialRequests, rejectedRequests = [], settings, settingsOpenedVia, settingsProbeError, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction }) {
@@ -1019,7 +1042,7 @@ function evaluateChecks({ snapshot, initialRequests, rejectedRequests = [], sett
   const trackingStatus = cmpUnobserved ? 'unknown' : initial.failed || afterReject.failed ? 'fail' : initial.unknown || afterReject.unknown ? 'unknown' : 'pass';
   checks.push(check('trackers', 'Drittanbieter ohne Zustimmung', trackingStatus,
     cmpUnobserved ? `${snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit' : 'CMP im Test-Browser nicht sichtbar'}; ${trackingEvidence} Verhalten mit sichtbarem Banner manuell prüfen.` : trackingEvidence));
-  checks.push(check('banner', 'Consent-Banner vorhanden', snapshot.banner ? 'pass' : cmpUnobserved ? 'unknown' : 'fail', snapshot.banner ? `Sichtbares Banner${snapshot.triggeredByScroll ? ' nach Scrollen' : ''}: ${snapshot.element.tag.toLowerCase()}${snapshot.element.id ? `#${snapshot.element.id}` : ''}.` : snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit; ein später erscheinendes Banner konnte nicht beurteilt werden.' : snapshot.cmpRuntime ? `${snapshot.cmpRuntime.provider} ist geladen, aber ihre Oberfläche erschien in dieser automatisierten Sitzung auch nach Wartezeit und Scrollen nicht. Das belegt nicht, dass Besuchende keinen Banner sehen; im normalen Browser prüfen.` : cmpUnobserved ? 'CMP-Code erkannt, aber kein sichtbares Banner im Test-Browser; manuell prüfen.' : 'Kein sichtbares Consent-Banner erkannt.'));
+  checks.push(check('banner', 'Consent-Banner vorhanden', snapshot.banner ? 'pass' : cmpUnobserved ? 'unknown' : 'fail', snapshot.banner ? `Sichtbares Banner${snapshot.triggeredByScroll ? ' nach Scrollen' : ''}${snapshot.triggeredBySettings ? ` nach Klick auf „${snapshot.triggeredBySettings}“; automatische Erstansicht nicht nachgewiesen` : ''}: ${snapshot.element.tag.toLowerCase()}${snapshot.element.id ? `#${snapshot.element.id}` : ''}.` : snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit; ein später erscheinendes Banner konnte nicht beurteilt werden.' : snapshot.cmpRuntime ? `${snapshot.cmpRuntime.provider} ist geladen, aber ihre Oberfläche erschien in dieser automatisierten Sitzung auch nach Wartezeit und Scrollen nicht. Das belegt nicht, dass Besuchende keinen Banner sehen; im normalen Browser prüfen.` : cmpUnobserved ? 'CMP-Code erkannt, aber kein sichtbares Banner im Test-Browser; manuell prüfen.' : 'Kein sichtbares Consent-Banner erkannt.'));
   let buttonsStatus = 'unknown', buttonsEvidence = 'Interaktive Prüfung deaktiviert.';
   if (!snapshot.banner || !snapshot.accept || !snapshot.reject) {
     buttonsStatus = cmpUnobserved ? 'unknown' : 'fail';
@@ -1059,20 +1082,23 @@ function evaluateChecks({ snapshot, initialRequests, rejectedRequests = [], sett
 
 async function scanSite(url, { interaction = true, signal } = {}) {
   if (cloudMode) await assertPublicUrl(url);
-  const session = await launch(signal);
-  const { cdp } = session;
+  let session = await launch(signal);
+  let { cdp } = session;
   let stage = 'Browser vorbereiten';
   let phase = 'initial';
   let documentStatus = 0;
   let screenshot = null;
   const initialRequests = [], acceptedRequests = [];
-  cdp.on('Network.responseReceived', params => { if (params.type === 'Document') documentStatus = params.response?.status || 0; });
-  cdp.on('Network.requestWillBeSent', params => {
-    const request = params.request?.url;
-    if (!request) return;
-    if (phase === 'initial') initialRequests.push(request);
-    if (phase === 'accepted') acceptedRequests.push(request);
-  });
+  const attachNetwork = browser => {
+    browser.on('Network.responseReceived', params => { if (params.type === 'Document') documentStatus = params.response?.status || 0; });
+    browser.on('Network.requestWillBeSent', params => {
+      const request = params.request?.url;
+      if (!request) return;
+      if (phase === 'initial') initialRequests.push(request);
+      if (phase === 'accepted') acceptedRequests.push(request);
+    });
+  };
+  attachNetwork(cdp);
   try {
     stage = 'Network.enable';
     await cdp.send('Network.enable');
@@ -1081,7 +1107,28 @@ async function scanSite(url, { interaction = true, signal } = {}) {
     stage = 'Startseite laden';
     await navigate(cdp, url, signal, 2800);
     stage = 'Banner erkennen';
-    const snapshot = await inspectAfterPageInteraction(cdp, signal);
+    let snapshot = await inspectAfterPageInteraction(cdp, signal);
+    if (!snapshot.banner && snapshot.cmpHint) {
+      try { snapshot = await openViaFooter(cdp, signal) || snapshot; }
+      catch (error) { if (signal?.aborted) throw error; }
+    }
+    for (let retry = 0; retry < 2 && !snapshot.banner && (snapshot.cmpHint || snapshot.contentReady === false); retry++) {
+      await session.stop();
+      session = await launch(signal);
+      cdp = session.cdp;
+      initialRequests.length = 0;
+      acceptedRequests.length = 0;
+      documentStatus = 0;
+      attachNetwork(cdp);
+      await cdp.send('Network.enable');
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      await navigate(cdp, url, signal, 2800);
+      snapshot = await inspectAfterPageInteraction(cdp, signal);
+      if (!snapshot.banner && snapshot.cmpHint) {
+        try { snapshot = await openViaFooter(cdp, signal) || snapshot; }
+        catch (error) { if (signal?.aborted) throw error; }
+      }
+    }
     phase = 'other';
     try {
       const shot = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 70, captureBeyondViewport: false });
@@ -1093,13 +1140,46 @@ async function scanSite(url, { interaction = true, signal } = {}) {
     let withdrawalLink = null;
     try { withdrawalLink = await evaluate(cdp, WITHDRAW_SCRIPT); }
     catch (error) { if (signal?.aborted) throw error; }
+    let accept = null, reject = null, withdrawal = null, cookies = [];
+    if (interaction && snapshot.banner) {
+      stage = 'Akzeptieren testen';
+      phase = 'accepted';
+      try {
+        accept = await actionTest(cdp, url, 'accept', signal, snapshot);
+        if (accept.worked) {
+          try { cookies = (await cdp.send('Network.getAllCookies')).cookies || []; } catch {}
+          stage = 'Widerruf prüfen';
+          withdrawal = await probeWithdrawal(cdp, signal, snapshot);
+        }
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        accept = { worked: null, reason: `Erster Klicktest abgebrochen: ${error.message}.` };
+      }
+      phase = 'other';
+      if (accept.worked !== true) {
+        let retry;
+        try { retry = await freshDecision(url, 'accept', signal); }
+        catch (error) { if (signal?.aborted) throw error; retry = { worked: null, reason: error.message }; }
+        accept = decisionAfterRetry(accept, retry);
+        if (retry.worked === true) withdrawal = retry.withdrawal;
+      }
+      stage = 'Ablehnen testen';
+      try { reject = await freshDecision(url, 'reject', signal); }
+      catch (error) { if (signal?.aborted) throw error; reject = { worked: null, reason: error.message }; }
+      if (reject.worked !== true) {
+        let retry;
+        try { retry = await freshDecision(url, 'reject', signal); }
+        catch (error) { if (signal?.aborted) throw error; retry = { worked: null, reason: error.message }; }
+        reject = decisionAfterRetry(reject, retry);
+      }
+    }
     let settings = null, disclosureProbe = null, settingsOpenedVia = null, settingsProbeError = null;
     if (interaction && snapshot.banner) {
       stage = 'Einstellungen prüfen';
       const candidateLabels = [...new Set((snapshot.settingsCandidates?.length ? snapshot.settingsCandidates : snapshot.settings ? [snapshot.settings] : []).map(button => button.text))];
       for (let index = 0; index < candidateLabels.length; index++) {
         try {
-        const current = index ? await resetConsent(cdp, url, signal) : snapshot;
+        const current = await resetConsent(cdp, url, signal);
         const candidate = current.settingsCandidates?.find(button => button.text === candidateLabels[index]) ||
           (current.settings?.text === candidateLabels[index] ? current.settings : null);
         if (!candidate || !await clickRect(cdp, candidate.rect)) continue;
@@ -1170,60 +1250,6 @@ async function scanSite(url, { interaction = true, signal } = {}) {
             readability?.sampled ? 'Rechtstext sichtbar und ohne blockierendes Overlay lesbar.' : 'Rechtstext konnte im Test-Browser nicht sichtbar verifiziert werden.'
         };
       } catch (error) { legalViews[kind] = { status: 'unknown', evidence: `Seite konnte nicht geprüft werden: ${error.message}.` }; }
-    }
-    let accept = null, reject = null, withdrawal = null, cookies = [];
-    if (interaction && snapshot.banner) {
-      try {
-      stage = 'Akzeptieren testen';
-      let beforeAccept = await resetConsent(cdp, url, signal);
-      if (!beforeAccept.banner) beforeAccept = await resetConsent(cdp, url, signal);
-      if (beforeAccept.accept) {
-        const stateBefore = await consentState(cdp, url);
-        phase = 'accepted';
-        const acceptClicked = await clickRect(cdp, beforeAccept.accept.rect);
-        if (acceptClicked !== true) accept = { worked: null, reason: acceptClicked === null ? 'Klickversuch überschritt das Zeitlimit; Funktion nicht verifiziert.' : 'Schaltfläche liegt außerhalb des sichtbaren Bereichs.' };
-        else {
-          let after = await inspectAfterDecision(cdp, signal);
-          if (after.banner && await clickVisibleControl(cdp, beforeAccept.accept)) after = await inspectAfterDecision(cdp, signal);
-          if (after.banner) accept = { worked: false, reason: 'Banner bleibt nach Klick sichtbar.' };
-          else {
-            const stateAfter = await consentState(cdp, url);
-            try { cookies = (await cdp.send('Network.getAllCookies')).cookies || []; } catch {}
-            stage = 'Widerruf direkt nach Zustimmung prüfen';
-            const immediateWithdrawal = await probeWithdrawal(cdp, signal);
-            withdrawal = immediateWithdrawal;
-            await navigate(cdp, url, signal, 2800);
-            try {
-              const reloadedCookies = (await cdp.send('Network.getAllCookies')).cookies || [];
-              cookies = [...new Map([...cookies, ...reloadedCookies].map(cookie => [`${cookie.domain}|${cookie.path}|${cookie.name}`, cookie])).values()];
-            } catch {}
-            const reloaded = await inspect(cdp);
-            if (reloaded.banner) accept = { worked: true, reason: 'Banner verschwindet; nach dem Neuladen erneut sichtbar, Speicherung unklar.' };
-            else {
-              const stateReloaded = await consentState(cdp, url);
-              const stored = persistedConsent(stateBefore, stateAfter, stateReloaded);
-              stage = 'Widerruf prüfen';
-              withdrawal = immediateWithdrawal.worked ? immediateWithdrawal : await probeWithdrawal(cdp, signal);
-              if (immediateWithdrawal.worked === null && withdrawal.worked === false) withdrawal = immediateWithdrawal;
-              accept = { worked: true, reason: stored ? 'Banner verschwindet; die Consent-Entscheidung bleibt nach dem Neuladen gespeichert.' : withdrawal.worked ? 'Banner verschwindet; die Consent-Einstellungen lassen sich nach dem Neuladen erneut öffnen.' : 'Banner verschwindet; die Speicherung war nicht verifizierbar.' };
-            }
-          }
-        }
-        phase = 'other';
-      } else accept = { worked: beforeAccept.banner ? false : null, reason: beforeAccept.banner ? 'Schaltfläche „Akzeptieren“ fehlt.' : 'CMP-Banner in dieser Testsitzung nicht geladen.' };
-      stage = 'Ablehnen in frischer Sitzung testen';
-      const rejectSession = await launch(signal);
-      try {
-        await rejectSession.cdp.send('Network.enable');
-        await rejectSession.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-        reject = await actionTest(rejectSession.cdp, url, 'reject', signal);
-      } finally { await rejectSession.stop(); }
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        accept ||= { worked: null, reason: `Interaktive Prüfung technisch abgebrochen: ${error.message}.` };
-        reject ||= { worked: null, reason: `Interaktive Prüfung technisch abgebrochen: ${error.message}.` };
-        phase = 'other';
-      }
     }
     const rejectedRequests = reject?.postRequests || [];
     const checks = evaluateChecks({ snapshot, initialRequests, rejectedRequests, settings, settingsOpenedVia, settingsProbeError, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction });
