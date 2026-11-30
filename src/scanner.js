@@ -270,6 +270,8 @@ const INSPECT_SCRIPT = `(() => {
   const plain = b => b && ({ text: b.text, rect: b.rect, background: b.background, surface: b.surface, color: b.color, fontSize: b.fontSize, opacity: b.opacity });
   const settingsCandidates = buttonData.filter(b => b !== accept && b !== reject &&
     !/^ok(?:ay)?$/i.test(b.text) &&
+    !/^[„“"']?alle\s+(?:akzeptieren|ablehnen)[„“"']?$/i.test(b.text) &&
+    !/^sprache (?:auswählen|wechseln)$/i.test(b.text) &&
     !/einwilligung speichern|auswahl speichern|save (?:my )?(?:choice|consent)/i.test(b.text) &&
     !/^(?:on|off)$/i.test(b.text) &&
     !(b.el.tagName === 'A' && /impressum|imprint|datenschutz|privacy|agb|terms/i.test(b.text)) &&
@@ -1184,11 +1186,18 @@ async function scanSite(url, { interaction = true, signal } = {}) {
           (current.settings?.text === candidateLabels[index] ? current.settings : null);
         if (!candidate || !await clickRect(cdp, candidate.rect)) continue;
         let currentSettings = null, currentDisclosure = null;
-        for (let attempt = 0; attempt < 6; attempt++) {
-          await delay(attempt ? 400 : 650, undefined, { signal });
-          currentSettings = await evaluate(cdp, SETTINGS_SCRIPT);
-          currentDisclosure = await evaluate(cdp, DISCLOSURE_SCRIPT);
-          if (currentSettings?.categoryCount || currentSettings?.serviceCount || currentDisclosure?.target) break;
+        const probeSettings = async () => {
+          for (let attempt = 0; attempt < 6; attempt++) {
+            await delay(attempt ? 400 : 650, undefined, { signal });
+            currentSettings = await evaluate(cdp, SETTINGS_SCRIPT);
+            currentDisclosure = await evaluate(cdp, DISCLOSURE_SCRIPT);
+            if (currentSettings?.categoryCount || currentSettings?.serviceCount || currentDisclosure?.target) break;
+          }
+        };
+        await probeSettings();
+        const afterClick = await inspect(cdp);
+        if (afterClick.banner && afterClick.bannerText === current.bannerText && await clickVisibleControl(cdp, candidate)) {
+          await probeSettings();
         }
         const openedTargets = new Set();
         for (let opened = 0; opened < 8 && currentDisclosure?.target && (!currentDisclosure.cookieCount || !currentDisclosure.serviceCount || !(currentSettings?.categoryCount || currentSettings?.serviceCount)); opened++) {
@@ -1200,7 +1209,14 @@ async function scanSite(url, { interaction = true, signal } = {}) {
           const openedSettings = await evaluate(cdp, SETTINGS_SCRIPT);
           if ((openedSettings?.categoryCount || 0) + (openedSettings?.serviceCount || 0) >
               (currentSettings?.categoryCount || 0) + (currentSettings?.serviceCount || 0)) currentSettings = openedSettings;
-          const openedList = await evaluate(cdp, DISCLOSURE_SCRIPT);
+          let openedList = await evaluate(cdp, DISCLOSURE_SCRIPT);
+          if (openedList?.target?.text === target.text &&
+              (openedList?.cookieCount || 0) <= (currentDisclosure.cookieCount || 0) &&
+              (openedList?.serviceCount || 0) <= (currentDisclosure.serviceCount || 0) &&
+              await clickVisibleControl(cdp, target)) {
+            await delay(450, undefined, { signal });
+            openedList = await evaluate(cdp, DISCLOSURE_SCRIPT);
+          }
           currentDisclosure = { ...openedList,
             cookieCount: Math.max(currentDisclosure.cookieCount || 0, openedList?.cookieCount || 0),
             serviceCount: Math.max(currentDisclosure.serviceCount || 0, openedList?.serviceCount || 0),
@@ -1211,8 +1227,13 @@ async function scanSite(url, { interaction = true, signal } = {}) {
           settings = currentSettings;
           settingsOpenedVia = candidate.text;
         }
-        if ((currentDisclosure?.cookieCount || 0) + (currentDisclosure?.serviceCount || 0) > (disclosureProbe?.cookieCount || 0) + (disclosureProbe?.serviceCount || 0)) disclosureProbe = currentDisclosure;
-        else if (!disclosureProbe && currentDisclosure?.panelFound) disclosureProbe = currentDisclosure;
+        if (currentDisclosure?.panelFound) disclosureProbe = {
+          ...currentDisclosure,
+          cookieCount: Math.max(disclosureProbe?.cookieCount || 0, currentDisclosure.cookieCount || 0),
+          serviceCount: Math.max(disclosureProbe?.serviceCount || 0, currentDisclosure.serviceCount || 0),
+          cookieKind: currentDisclosure.cookieKind || disclosureProbe?.cookieKind,
+          serviceKind: currentDisclosure.serviceKind || disclosureProbe?.serviceKind
+        };
         if (settings?.categoryCount && disclosureProbe?.serviceCount && disclosureProbe?.cookieCount) break;
         } catch (error) {
           if (signal?.aborted) throw error;
