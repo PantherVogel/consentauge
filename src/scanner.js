@@ -187,7 +187,7 @@ const INSPECT_SCRIPT = `(() => {
   const scrollXBefore = scrollX, scrollYBefore = scrollY;
   for (const el of all(document).filter(x => x.tagName === 'A' && /^https?:/i.test(x.href || ''))) {
     const label = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim();
-    const kind = /impressum|imprint|legal notice|anbieterkennzeichnung/i.test(label + ' ' + el.href) ? 'imprint' : /datenschutz|privacy policy|privacy notice|privacy statement/i.test(label + ' ' + el.href) ? 'privacy' : null;
+    const kind = /impressum|imprint|legal (?:notice|notes?)|anbieterkennzeichnung/i.test(label + ' ' + el.href) ? 'imprint' : /datenschutz|privacy policy|privacy notice|privacy statement/i.test(label + ' ' + el.href) ? 'privacy' : null;
     if (!kind || !visible(el, 8)) continue;
     el.scrollIntoView({ block: 'center', inline: 'nearest' });
     const r = el.getBoundingClientRect(), x = Math.max(1, Math.min(innerWidth - 1, r.x + r.width / 2)), y = Math.max(1, Math.min(innerHeight - 1, r.y + r.height / 2));
@@ -222,8 +222,12 @@ const INSPECT_SCRIPT = `(() => {
   if (!best) {
     const cmpPattern = /usercentrics|onetrust|cookiebot|didomi|borlabs|iubenda|trustarc|quantcast|consent[-_]?manager|consent[-_]?banner|cookie[-_]?consent|cookie[-_]?banner|cmp[-_](ui|frame)/i;
     const frames = [...document.querySelectorAll('iframe')].filter(x => cmpPattern.test((x.src || '') + ' ' + x.id + ' ' + x.className));
-    const cmpHint = frames.length > 0 || [...document.querySelectorAll('script,aside,[id],[class]')].some(x => cmpPattern.test((x.src || '') + ' ' + x.id + ' ' + (typeof x.className === 'string' ? x.className : ''))) || [...document.querySelectorAll('button,[role="button"]')].some(x => /cookie.{0,25}(einstellung|settings)|consent.{0,25}(settings|widerruf)/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.title || '')));
-    return { banner: false, cmpHint, frameHint: frames.some(visible), pageTitle: document.title, pageText: (document.body?.innerText || '').slice(0, 1800), finalUrl: location.href, legalLinks };
+    let cmpRuntime = null;
+    try {
+      if (window.UC_UI?.isInitialized?.()) cmpRuntime = { provider: 'Usercentrics', consentRequired: window.UC_UI.isConsentRequired?.() };
+    } catch {}
+    const cmpHint = !!cmpRuntime || frames.length > 0 || [...document.querySelectorAll('script,aside,[id],[class]')].some(x => cmpPattern.test((x.src || '') + ' ' + x.id + ' ' + (typeof x.className === 'string' ? x.className : ''))) || [...document.querySelectorAll('button,[role="button"]')].some(x => /cookie.{0,25}(einstellung|settings)|consent.{0,25}(settings|widerruf)/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.title || '')));
+    return { banner: false, cmpHint, cmpRuntime, frameHint: frames.some(visible), pageTitle: document.title, pageText: (document.body?.innerText || '').slice(0, 1800), finalUrl: location.href, legalLinks };
   }
   const buttonData = best.actions.map(el => {
     const text = (el.innerText || el.value || el.getAttribute('aria-label') || el.title || '').trim().replace(/\\s+/g, ' ').slice(0, 120);
@@ -253,7 +257,7 @@ const INSPECT_SCRIPT = `(() => {
   }));
   const bannerLegalLinks = all(best.el).filter(x => x.tagName === 'A' && /^https?:/i.test(x.href || '') && visible(x, 8)).map(el => {
     const text = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim();
-    const kind = /impressum|imprint|legal notice|anbieterkennzeichnung/i.test(text + ' ' + el.href) ? 'imprint' : /datenschutz|privacy policy|privacy notice|privacy statement/i.test(text + ' ' + el.href) ? 'privacy' : null;
+    const kind = /impressum|imprint|legal (?:notice|notes?)|anbieterkennzeichnung/i.test(text + ' ' + el.href) ? 'imprint' : /datenschutz|privacy policy|privacy notice|privacy statement/i.test(text + ' ' + el.href) ? 'privacy' : null;
     const r = el.getBoundingClientRect(), hit = deepHit(r.x + r.width / 2, r.y + r.height / 2);
     return { kind, text: text.slice(0, 100), href: el.href, clickable: el === hit || el.contains(hit) };
   }).filter(x => x.kind);
@@ -1001,7 +1005,7 @@ function evaluateChecks({ snapshot, initialRequests, rejectedRequests = [], sett
   const trackingStatus = cmpUnobserved ? 'unknown' : initial.failed || afterReject.failed ? 'fail' : initial.unknown || afterReject.unknown ? 'unknown' : 'pass';
   checks.push(check('trackers', 'Drittanbieter ohne Zustimmung', trackingStatus,
     cmpUnobserved ? `${snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit' : 'CMP im Test-Browser nicht sichtbar'}; ${trackingEvidence} Verhalten mit sichtbarem Banner manuell prüfen.` : trackingEvidence));
-  checks.push(check('banner', 'Consent-Banner vorhanden', snapshot.banner ? 'pass' : cmpUnobserved ? 'unknown' : 'fail', snapshot.banner ? `Sichtbares Banner${snapshot.triggeredByScroll ? ' nach Scrollen' : ''}: ${snapshot.element.tag.toLowerCase()}${snapshot.element.id ? `#${snapshot.element.id}` : ''}.` : snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit; ein später erscheinendes Banner konnte nicht beurteilt werden.' : cmpUnobserved ? 'CMP-Code erkannt, aber kein sichtbares Banner im Test-Browser; manuell prüfen.' : 'Kein sichtbares Consent-Banner erkannt.'));
+  checks.push(check('banner', 'Consent-Banner vorhanden', snapshot.banner ? 'pass' : cmpUnobserved ? 'unknown' : 'fail', snapshot.banner ? `Sichtbares Banner${snapshot.triggeredByScroll ? ' nach Scrollen' : ''}: ${snapshot.element.tag.toLowerCase()}${snapshot.element.id ? `#${snapshot.element.id}` : ''}.` : snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit; ein später erscheinendes Banner konnte nicht beurteilt werden.' : snapshot.cmpRuntime ? `${snapshot.cmpRuntime.provider} ist geladen, aber ihre Oberfläche erschien in dieser automatisierten Sitzung auch nach Wartezeit und Scrollen nicht. Das belegt nicht, dass Besuchende keinen Banner sehen; im normalen Browser prüfen.` : cmpUnobserved ? 'CMP-Code erkannt, aber kein sichtbares Banner im Test-Browser; manuell prüfen.' : 'Kein sichtbares Consent-Banner erkannt.'));
   let buttonsStatus = 'unknown', buttonsEvidence = 'Interaktive Prüfung deaktiviert.';
   if (!snapshot.banner || !snapshot.accept || !snapshot.reject) {
     buttonsStatus = cmpUnobserved ? 'unknown' : 'fail';

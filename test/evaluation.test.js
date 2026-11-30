@@ -28,6 +28,16 @@ test('Browser-Skripte sind syntaktisch gültig', () => {
   for (const script of Object.values(scripts)) assert.doesNotThrow(() => new Function(script));
 });
 
+test('geladene CMP ohne sichtbaren Dialog wird nicht als fehlender Banner bewertet', () => {
+  const checks = evaluateChecks({ snapshot: { banner: false, cmpHint: true,
+    cmpRuntime: { provider: 'Usercentrics', consentRequired: false }, finalUrl: 'https://www.miltenyibiotec.com/AT-en/' },
+  initialRequests: [], legalViews: {}, interaction: false });
+  const banner = checks.find(check => check.id === 'banner');
+  assert.equal(banner.status, 'unknown');
+  assert.match(banner.evidence, /belegt nicht, dass Besuchende keinen Banner sehen/);
+  assert.equal(checks.find(check => check.id === 'trackers').status, 'unknown');
+});
+
 test('Tag-Manager-Laden zählt nicht als Tracking-Event, GA4 Collect schon', () => {
   assert.equal(firedRequest('https://www.googletagmanager.com/gtag/js?id=G-123'), null);
   assert.equal(firedRequest('https://www.google-analytics.com/g/collect?v=2'), 'Google Analytics');
