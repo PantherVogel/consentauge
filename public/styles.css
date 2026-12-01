@@ -257,6 +257,10 @@ input[type=checkbox] { accent-color: var(--accent); cursor: pointer; }
 .table-wrap { overflow: auto; }
 table { width: 100%; min-width: 1260px; border-collapse: collapse; }
 th { height: 39px; padding: 0 6px; border-bottom: 1px solid var(--line); background: #111e23; color: var(--muted); text-align: left; font-size: 9px; font-weight: 750; letter-spacing: .02em; }
+.sort-button { display: inline-flex; align-items: center; gap: 5px; padding: 6px 2px; border: 0; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; cursor: pointer; white-space: nowrap; }
+.sort-button:hover { color: var(--accent); }
+.sort-button span { color: var(--accent); font-size: 13px; line-height: 1; }
+.scan-date-cell { white-space: nowrap; }
 th:first-child, td:first-child { padding-left: 18px; }
 td { height: 68px; padding: 7px 6px; border-bottom: 1px solid var(--line-light); color: var(--ink-soft); font-size: 11px; }
 tbody tr:hover { background: #223238; }

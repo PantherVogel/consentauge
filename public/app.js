@@ -3,6 +3,7 @@ const $$ = selector => [...document.querySelectorAll(selector)];
 let state = { sites: [], exclusions: [], runs: [], companyJobs: [], capabilities: {} };
 let currentView = 'overview';
 let currentSource = 'wikidata';
+let scanDateSort = 'desc';
 let selected = new Set();
 let activeDetail = null;
 let busy = false;
@@ -15,6 +16,7 @@ let toastTimer;
 function esc(value) { return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
 function host(url) { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; } }
 function shortDate(value) { return value ? new Date(value).toLocaleDateString('de-AT', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '–'; }
+function scanDate(value) { return value ? new Date(value).toLocaleString('de-AT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '–'; }
 function euro(value) { return new Intl.NumberFormat('de-AT', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2,
   maximumFractionDigits: value > 0 && value < .005 ? 6 : 2 }).format(value); }
 function tokens(value) { return new Intl.NumberFormat('de-AT').format(value); }
@@ -65,6 +67,16 @@ function filteredSites() {
     return true;
   });
 }
+function sortedSitesByScanDate(sites) {
+  return sites.slice().sort((a, b) => {
+    const aDate = Date.parse(a.result?.checkedAt || '');
+    const bDate = Date.parse(b.result?.checkedAt || '');
+    const aHasDate = Number.isFinite(aDate), bHasDate = Number.isFinite(bDate);
+    if (aHasDate !== bHasDate) return aHasDate ? -1 : 1;
+    if (aHasDate && aDate !== bDate) return scanDateSort === 'desc' ? bDate - aDate : aDate - bDate;
+    return (a.name || host(a.url)).localeCompare(b.name || host(b.url), 'de');
+  });
+}
 function fillFilter(id, values, label) {
   const el = $(id), current = el.value;
   const items = [...new Set(values.filter(Boolean))].sort((a,b) => a.localeCompare(b, 'de'));
@@ -75,7 +87,11 @@ function renderTable() {
   fillFilter('#industryFilter', state.sites.map(s => s.industry), 'Alle Branchen');
   fillFilter('#sizeFilter', state.sites.map(s => s.size), 'Alle Größen');
   fillFilter('#revenueFilter', state.sites.map(s => s.revenue), 'Alle Umsätze');
-  const sites = filteredSites();
+  const sites = sortedSitesByScanDate(filteredSites());
+  $('#scanDateHeading').setAttribute('aria-sort', scanDateSort === 'desc' ? 'descending' : 'ascending');
+  $('#scanDateSort').setAttribute('aria-label', `Nach Prüfdatum sortieren: ${scanDateSort === 'desc' ? 'neueste' : 'älteste'} zuerst. Reihenfolge umkehren`);
+  $('#scanDateSort').title = scanDateSort === 'desc' ? 'Neueste Scans zuerst – klicken für älteste zuerst' : 'Älteste Scans zuerst – klicken für neueste zuerst';
+  $('#scanDateArrow').textContent = scanDateSort === 'desc' ? '↓' : '↑';
   const existingIds = new Set(state.sites.map(site => site.id));
   selected = new Set([...selected].filter(id => existingIds.has(id)));
   $('#resultCount').textContent = state.sites.length;
@@ -89,7 +105,7 @@ function renderTable() {
     const status = siteStatus(site);
     const name = site.name || host(site.url);
     const subtitle = [host(site.url), ...(site.companyNames || [])].join(' · ');
-    return `<tr><td class="select-cell"><input type="checkbox" data-select="${esc(site.id)}" ${selected.has(site.id) ? 'checked' : ''} aria-label="${esc(name)} auswählen"></td><td><div class="site-cell"><div class="site-avatar">${esc(host(site.url).charAt(0).toUpperCase())}</div><div class="site-main"><strong>${esc(name)}</strong><span title="${esc(subtitle)}">${esc(subtitle)}</span></div></div></td><td class="industry-cell" title="${esc(site.industry || 'Unbekannt')}">${esc(site.industry || 'Unbekannt')}</td><td><span class="status-pill ${status}">${statusLabel(status)}</span>${site.result?.aiReview?.status === 'complete' ? '<span class="ai-table-badge">+ KI</span>' : ''}</td>${resultCells(site)}<td>${shortDate(site.result?.checkedAt)}</td><td><div class="row-actions"><button class="icon-button" data-detail="${esc(site.id)}" title="Details ansehen">›</button><button class="icon-button" data-delete="${esc(site.id)}" title="Entfernen" style="font-size:15px">×</button></div></td></tr>`;
+    return `<tr><td class="select-cell"><input type="checkbox" data-select="${esc(site.id)}" ${selected.has(site.id) ? 'checked' : ''} aria-label="${esc(name)} auswählen"></td><td><div class="site-cell"><div class="site-avatar">${esc(host(site.url).charAt(0).toUpperCase())}</div><div class="site-main"><strong>${esc(name)}</strong><span title="${esc(subtitle)}">${esc(subtitle)}</span></div></div></td><td class="industry-cell" title="${esc(site.industry || 'Unbekannt')}">${esc(site.industry || 'Unbekannt')}</td><td><span class="status-pill ${status}">${statusLabel(status)}</span>${site.result?.aiReview?.status === 'complete' ? '<span class="ai-table-badge">+ KI</span>' : ''}</td>${resultCells(site)}<td class="scan-date-cell">${scanDate(site.result?.checkedAt)}</td><td><div class="row-actions"><button class="icon-button" data-detail="${esc(site.id)}" title="Details ansehen">›</button><button class="icon-button" data-delete="${esc(site.id)}" title="Entfernen" style="font-size:15px">×</button></div></td></tr>`;
   }).join('');
 }
 function renderOverview() {
@@ -483,6 +499,7 @@ document.addEventListener('change', event => {
 });
 $('#selectAll').addEventListener('change', event => { for (const site of filteredSites()) event.target.checked ? selected.add(site.id) : selected.delete(site.id); renderTable(); });
 $('#clearSelection').addEventListener('click', () => { selected.clear(); renderTable(); });
+$('#scanDateSort').addEventListener('click', () => { scanDateSort = scanDateSort === 'desc' ? 'asc' : 'desc'; renderTable(); });
 $('#deleteSelected').addEventListener('click', deleteSelectedSites);
 $('#cancelAction').addEventListener('click', () => $('#actionDialog').close('cancel'));
 $('#confirmAction').addEventListener('click', () => $('#actionDialog').close('confirm'));
