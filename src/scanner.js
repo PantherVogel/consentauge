@@ -75,9 +75,9 @@ class CDP {
   close() { this.ws.close(); }
 }
 
-async function launchWithExecutable(executable, signal) {
+async function launchWithExecutable(executable, signal, forceHeadless = false) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'consentauge-'));
-  const headed = process.platform === 'win32' && process.env.CMP_BROWSER_HEADLESS !== '1';
+  const headed = process.platform === 'win32' && process.env.CMP_BROWSER_HEADLESS !== '1' && !forceHeadless;
   const child = spawn(executable, [
     ...(headed ? ['--start-minimized', '--window-position=-32000,-32000'] : ['--headless=new']),
     ...(process.env.CMP_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
@@ -150,13 +150,13 @@ async function launchWithExecutable(executable, signal) {
   }
 }
 
-async function launch(signal) {
+async function launch(signal, { headless = false } = {}) {
   const choices = browserPaths();
   if (!choices.length) throw new Error('Kein Edge oder Chrome gefunden. Browserpfad über CMP_BROWSER_PATH setzen.');
   const failures = [];
   for (const executable of choices) {
     if (signal?.aborted) throw new Error('Scan abgebrochen.');
-    try { return await launchWithExecutable(executable, signal); }
+    try { return await launchWithExecutable(executable, signal, headless); }
     catch (error) {
       if (signal?.aborted) throw error;
       failures.push(`${path.basename(executable)}: ${error.message}`);
@@ -174,9 +174,10 @@ const INSPECT_SCRIPT = `(() => {
     if (depth < 2) for (const el of items) if (el.shadowRoot) items.push(...all(el.shadowRoot, depth + 1));
     return items;
   }
-  function visible(el, minHeight = 12) {
+  function visible(el, minHeight = 12, inViewport = true) {
     const r = el.getBoundingClientRect(), s = getComputedStyle(el);
-    return r.width > 12 && r.height > minHeight && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) > .05 && !el.closest('[inert],[aria-hidden="true"]');
+    return r.width > 12 && r.height > minHeight && (!inViewport || r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth) &&
+      s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) > .05 && !el.closest('[inert],[aria-hidden="true"]');
   }
   function deepHit(x, y) {
     let hit = document.elementFromPoint(x, y);
@@ -188,7 +189,7 @@ const INSPECT_SCRIPT = `(() => {
   for (const el of all(document).filter(x => x.tagName === 'A' && /^https?:/i.test(x.href || ''))) {
     const label = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim();
     const kind = /impressum|imprint|legal (?:notice|notes?)|anbieterkennzeichnung/i.test(label + ' ' + el.href) ? 'imprint' : /datenschutz|privacy policy|privacy notice|privacy statement/i.test(label + ' ' + el.href) ? 'privacy' : null;
-    if (!kind || !visible(el, 8)) continue;
+    if (!kind || !visible(el, 8, false)) continue;
     el.scrollIntoView({ block: 'center', inline: 'nearest' });
     const r = el.getBoundingClientRect(), x = Math.max(1, Math.min(innerWidth - 1, r.x + r.width / 2)), y = Math.max(1, Math.min(innerHeight - 1, r.y + r.height / 2));
     const hit = deepHit(x, y);
@@ -196,14 +197,18 @@ const INSPECT_SCRIPT = `(() => {
   }
   scrollTo(scrollXBefore, scrollYBefore);
   const candidates = all(document).filter(el => {
+    if (el.id === 'cmp-root' && el.querySelector('#cmp-banner,#cmp-settings')) return false;
+    const id = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '');
+    const role = el.getAttribute('role') || '';
+    const identified = known.test(id) || role === 'dialog' || el.tagName === 'DIALOG';
+    if (el.matches('html,body') || !identified && !el.matches('div,aside,section,article')) return false;
+    const style = getComputedStyle(el);
+    if (!identified && !['fixed', 'sticky'].includes(style.position)) return false;
+    if (['HEADER', 'NAV', 'MAIN', 'FOOTER'].includes(el.tagName) && !identified) return false;
+    if (el.closest('main,article,[role="main"]') && !['fixed', 'sticky'].includes(style.position) && role !== 'dialog' && el.tagName !== 'DIALOG') return false;
     if (!visible(el)) return false;
     const text = (el.innerText || '').slice(0, 3500);
     if (!consentWords.test(text)) return false;
-    const id = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '');
-    const role = el.getAttribute('role') || '';
-    const style = getComputedStyle(el);
-    const identified = known.test(id) || role === 'dialog' || el.tagName === 'DIALOG';
-    if (['HEADER', 'NAV', 'MAIN', 'FOOTER'].includes(el.tagName) && !identified) return false;
     const actions = all(el).filter(x => /^(BUTTON|A|INPUT)$/.test(x.tagName) || x.getAttribute('role') === 'button').filter(visible);
     const actionText = actions.map(x => (x.innerText || x.value || x.getAttribute('aria-label') || '').trim()).join(' ');
     // Embedded-media placeholders often mention cookies but offer no site-wide consent choice.
@@ -226,7 +231,7 @@ const INSPECT_SCRIPT = `(() => {
     try {
       if (window.UC_UI?.isInitialized?.()) cmpRuntime = { provider: 'Usercentrics', consentRequired: window.UC_UI.isConsentRequired?.() };
     } catch {}
-    const cmpHint = !!cmpRuntime || frames.length > 0 || [...document.querySelectorAll('script,aside,[id],[class]')].some(x => cmpPattern.test((x.src || '') + ' ' + x.id + ' ' + (typeof x.className === 'string' ? x.className : ''))) || [...document.querySelectorAll('button,[role="button"]')].some(x => /cookie.{0,25}(einstellung|settings)|consent.{0,25}(settings|widerruf)/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.title || '')));
+    const cmpHint = !!cmpRuntime || frames.length > 0 || [...document.querySelectorAll('script,aside,[id],[class]')].some(x => cmpPattern.test((x.src || '') + ' ' + x.id + ' ' + (typeof x.className === 'string' ? x.className : ''))) || [...document.querySelectorAll('a,button,[role="button"]')].some(x => /cookie.{0,25}(einstellung|settings)|consent.{0,25}(settings|widerruf)/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.title || '') + ' ' + (x.textContent || '').slice(0, 100)));
     const bodyText = (document.body?.innerText || '').trim();
     const main = document.querySelector('main,[role="main"]');
     const mainText = (main?.innerText || '').trim();
@@ -366,6 +371,14 @@ const SETTINGS_SCRIPT = `(() => {
   const usercentricsRoot = document.querySelector('#usercentrics-root');
   const nodes = usercentricsRoot?.children.length ? [usercentricsRoot, ...all(usercentricsRoot)] : all(document);
   const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 5 && r.height > 5 && s.display !== 'none' && s.visibility !== 'hidden' && !el.closest('[inert],[aria-hidden="true"]'); };
+  const groupedCmp = nodes.find(el => el.id === 'cmp-settings' && visible(el));
+  if (groupedCmp) {
+    const categories = all(groupedCmp).filter(el => el.matches('input[type="checkbox"][id^="cookie-group-"]') && !el.disabled);
+    const services = all(groupedCmp).filter(el => el.matches('input[type="checkbox"][id^="app-"]') && !el.disabled && visible(el));
+    return { text: (groupedCmp.innerText || '').slice(0, 20000),
+      controls: [...categories, ...services].map(el => el.getAttribute('aria-label') || el.id),
+      categoryCount: categories.length, serviceCount: services.length };
+  }
   const panels = nodes.filter(el => !el.matches('html,body') && el.matches('[role="dialog"],dialog,[id*="consent" i],[id*="cookie" i],[class*="consent" i],[class*="cookie" i],[id*="uc-" i],[class*="cmp" i],#ccm-control-panel')).filter(visible).sort((a,b) => {
     const toggles = el => el.querySelectorAll('input[type="checkbox"], [role="switch"], [aria-checked]').length;
     return toggles(b) - toggles(a) || (a.innerText || '').length - (b.innerText || '').length;
@@ -406,6 +419,18 @@ const DISCLOSURE_SCRIPT = `(() => {
   }
   const usercentricsRoot = document.querySelector('#usercentrics-root');
   const nodes = usercentricsRoot?.children.length ? [usercentricsRoot, ...all(usercentricsRoot)] : all(document);
+  const groupedCmp = nodes.find(el => el.id === 'cmp-settings' && visible(el));
+  if (groupedCmp) {
+    const items = all(groupedCmp);
+    const categories = items.filter(el => el.matches('input[type="checkbox"][id^="cookie-group-"]') && !el.disabled);
+    const services = items.filter(el => el.matches('input[type="checkbox"][id^="app-"]') && !el.disabled && visible(el));
+    const target = items.find(el => el.matches('button[id^="cookie-group-toggle-"]') && visible(el) && el.getAttribute('aria-expanded') !== 'true');
+    target?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const rect = target?.getBoundingClientRect();
+    return { serviceCount: services.length, cookieCount: categories.length,
+      serviceKind: 'Services', cookieKind: 'Cookie-Kategorien', panelFound: true,
+      target: rect ? { text: (target.getAttribute('aria-label') || target.innerText || target.id).trim().slice(0, 80), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } } : null };
+  }
   const consentManager = nodes.find(el => el.matches('.wt-consent-manager') && visible(el));
   if (consentManager) {
     const items = all(consentManager);
@@ -783,7 +808,8 @@ function buttonParity(accept, reject) {
     clearDisadvantage ? 'Ablehnen ist deutlich kleiner oder weniger sichtbar.' :
     strongFillDifference ? 'Akzeptieren ist optisch stärker hervorgehoben; Gestaltungshinweis zur Sichtbarkeit von Ablehnen.' :
     status === 'notice' ? 'Leichter Unterschied in Größe, Schrift oder Sichtbarkeit; Gestaltungshinweis.' :
-    'Beide Optionen sind ausreichend gut sichtbar; gleiche Farben sind nicht erforderlich.';
+    accept.background === reject.background ? 'Beide Optionen sind gleich gefüllt und ausreichend gut sichtbar.' :
+      'Beide Optionen sind ausreichend gut sichtbar; gleiche Farben sind nicht erforderlich.';
   return { status, evidence: `Ablehnen gegenüber Akzeptieren: ${Math.round(width * 100)} % Breite, ${Math.round(height * 100)} % Höhe, ${Math.round(area * 100)} % Fläche, ${Math.round(font * 100)} % Schriftgröße. ${styling}` };
 }
 
@@ -799,7 +825,7 @@ function challengeReason(snapshot, documentStatus) {
 }
 
 async function inspect(cdp) {
-  const value = await cdp.send('Runtime.evaluate', { expression: INSPECT_SCRIPT, returnByValue: true, awaitPromise: true });
+  const value = await cdp.send('Runtime.evaluate', { expression: INSPECT_SCRIPT, returnByValue: true, awaitPromise: true }, 25000);
   if (value.exceptionDetails || !value.result?.value) throw new Error('Seiteninhalt konnte nicht gelesen werden.');
   return value.result.value;
 }
@@ -890,7 +916,7 @@ async function reopenConsent(cdp, signal, bannerSnapshot) {
       worked = reopened.banner || (openedSettings?.controls?.length || 0) > 0;
     }
   }
-  return { worked, evidence: `„${control.text}“ ${worked ? 'öffnet die Consent-Einstellungen.' : 'öffnet keine erkennbaren Consent-Einstellungen.'}` };
+  return { worked, evidence: `Nach Zustimmung: „${control.text}“ ${worked ? 'öffnet die Consent-Einstellungen erneut.' : 'öffnet keine erkennbaren Consent-Einstellungen.'}` };
 }
 async function probeWithdrawal(cdp, signal, bannerSnapshot) {
   try { return await reopenConsent(cdp, signal, bannerSnapshot); }
@@ -941,7 +967,7 @@ async function resetConsent(cdp, url, signal) {
   try { await cdp.send('Network.clearBrowserCookies'); } catch {}
   try { await cdp.send('Storage.clearDataForOrigin', { origin: new URL(url).origin, storageTypes: 'all' }); } catch {}
   await navigate(cdp, url, signal, 2200);
-  return inspectAfterPageInteraction(cdp, signal);
+  return inspectConsentLanding(cdp, signal);
 }
 async function quickBannerVisible(cdp, before) {
   const id = before?.element?.id;
@@ -960,12 +986,45 @@ async function quickBannerVisible(cdp, before) {
 async function openViaFooter(cdp, signal) {
   const control = await evaluate(cdp, WITHDRAW_SCRIPT);
   if (!control?.clickable || !control.rect || await clickRect(cdp, control.rect) !== true) return null;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    await delay(attempt ? 500 : 900, undefined, { signal });
-    const opened = await inspect(cdp);
-    if (opened.banner) return { ...opened, triggeredBySettings: control.text };
-  }
+  const checkOpened = async () => {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await delay(attempt ? 500 : 900, undefined, { signal });
+      const opened = await inspect(cdp);
+      if (opened.banner) return { ...opened, triggeredBySettings: control.text };
+    }
+    return null;
+  };
+  const opened = await checkOpened();
+  if (opened) return opened;
+  if (await clickVisibleControl(cdp, control)) return checkOpened();
   return null;
+}
+async function inspectConsentLanding(cdp, signal) {
+  const first = await inspect(cdp);
+  if (first.banner) return first;
+  if (first.cmpHint) {
+    try {
+      const opened = await openViaFooter(cdp, signal);
+      if (opened) {
+        await delay(550, undefined, { signal });
+        const settled = await inspect(cdp);
+        return settled.banner ? { ...settled, triggeredBySettings: opened.triggeredBySettings } : opened;
+      }
+      const stalled = await evaluate(cdp, `(() => {
+        const root = document.querySelector('#cmp-root');
+        if (!root) return false;
+        const panels = [...root.querySelectorAll('#cmp-banner,#cmp-settings')];
+        return panels.length > 0 && panels.every(el => Number(getComputedStyle(el).opacity) < .05);
+      })()`);
+      if (stalled) return first;
+      await evaluate(cdp, 'window.scrollTo(0, 0)');
+    } catch (error) { if (signal?.aborted) throw error; }
+  }
+  try { return await inspectAfterPageInteraction(cdp, signal); }
+  catch (error) {
+    if (first.cmpHint && /Zeitüberschreitung/.test(error.message)) return { ...first, scrollInteractionFailed: true };
+    throw error;
+  }
 }
 async function inspectAfterDecision(cdp, signal, before) {
   let snapshot;
@@ -986,12 +1045,10 @@ async function actionTest(cdp, url, key, signal, initialSnapshot = null) {
   let before = initialSnapshot;
   if (!before) {
     await navigate(cdp, url, signal, 2800);
-    before = await inspectAfterPageInteraction(cdp, signal);
+    before = await inspectConsentLanding(cdp, signal);
   }
-  if (!before.banner && before.cmpHint) before = await openViaFooter(cdp, signal) || before;
   if (!before.banner) {
     before = await resetConsent(cdp, url, signal);
-    if (!before.banner && before.cmpHint) before = await openViaFooter(cdp, signal) || before;
   }
   const button = before[key];
   if (!button) return { worked: before.banner ? false : null, reason: before.banner ? `Schaltfläche „${key === 'accept' ? 'Akzeptieren' : 'Ablehnen'}“ fehlt.` : 'CMP-Banner in dieser Testsitzung nicht geladen.' };
@@ -1008,8 +1065,8 @@ async function actionTest(cdp, url, key, signal, initialSnapshot = null) {
   if (!dismissed) return { worked: false, reason: 'Banner bleibt nach Klick sichtbar.' };
   return { worked: true, reason: 'Banner verschwindet nach dem Klick.', postRequests: postRequests.slice(), bannerSnapshot: before };
 }
-async function freshDecision(url, key, signal) {
-  const session = await launch(signal);
+async function freshDecision(url, key, signal, { headless = false } = {}) {
+  const session = await launch(signal, { headless });
   try {
     await session.cdp.send('Network.enable');
     await session.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -1084,7 +1141,8 @@ function evaluateChecks({ snapshot, initialRequests, rejectedRequests = [], sett
 
 async function scanSite(url, { interaction = true, signal } = {}) {
   if (cloudMode) await assertPublicUrl(url);
-  let session = await launch(signal);
+  let useHeadless = process.platform !== 'win32' || process.env.CMP_BROWSER_HEADLESS === '1';
+  let session = await launch(signal, { headless: useHeadless });
   let { cdp } = session;
   let stage = 'Browser vorbereiten';
   let phase = 'initial';
@@ -1109,14 +1167,16 @@ async function scanSite(url, { interaction = true, signal } = {}) {
     stage = 'Startseite laden';
     await navigate(cdp, url, signal, 2800);
     stage = 'Banner erkennen';
-    let snapshot = await inspectAfterPageInteraction(cdp, signal);
-    if (!snapshot.banner && snapshot.cmpHint) {
-      try { snapshot = await openViaFooter(cdp, signal) || snapshot; }
-      catch (error) { if (signal?.aborted) throw error; }
+    let snapshot;
+    try { snapshot = await inspectConsentLanding(cdp, signal); }
+    catch (error) {
+      if (signal?.aborted || useHeadless || !/Zeitüberschreitung/.test(error.message)) throw error;
+      snapshot = { banner: false, cmpHint: true, contentReady: false, inspectionError: error.message };
     }
     for (let retry = 0; retry < 2 && !snapshot.banner && (snapshot.cmpHint || snapshot.contentReady === false); retry++) {
       await session.stop();
-      session = await launch(signal);
+      useHeadless = true;
+      session = await launch(signal, { headless: useHeadless });
       cdp = session.cdp;
       initialRequests.length = 0;
       acceptedRequests.length = 0;
@@ -1125,11 +1185,7 @@ async function scanSite(url, { interaction = true, signal } = {}) {
       await cdp.send('Network.enable');
       await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       await navigate(cdp, url, signal, 2800);
-      snapshot = await inspectAfterPageInteraction(cdp, signal);
-      if (!snapshot.banner && snapshot.cmpHint) {
-        try { snapshot = await openViaFooter(cdp, signal) || snapshot; }
-        catch (error) { if (signal?.aborted) throw error; }
-      }
+      snapshot = await inspectConsentLanding(cdp, signal);
     }
     phase = 'other';
     try {
@@ -1160,17 +1216,17 @@ async function scanSite(url, { interaction = true, signal } = {}) {
       phase = 'other';
       if (accept.worked !== true) {
         let retry;
-        try { retry = await freshDecision(url, 'accept', signal); }
+        try { retry = await freshDecision(url, 'accept', signal, { headless: useHeadless }); }
         catch (error) { if (signal?.aborted) throw error; retry = { worked: null, reason: error.message }; }
         accept = decisionAfterRetry(accept, retry);
         if (retry.worked === true) withdrawal = retry.withdrawal;
       }
       stage = 'Ablehnen testen';
-      try { reject = await freshDecision(url, 'reject', signal); }
+      try { reject = await freshDecision(url, 'reject', signal, { headless: useHeadless }); }
       catch (error) { if (signal?.aborted) throw error; reject = { worked: null, reason: error.message }; }
       if (reject.worked !== true) {
         let retry;
-        try { retry = await freshDecision(url, 'reject', signal); }
+        try { retry = await freshDecision(url, 'reject', signal, { headless: useHeadless }); }
         catch (error) { if (signal?.aborted) throw error; retry = { worked: null, reason: error.message }; }
         reject = decisionAfterRetry(reject, retry);
       }
@@ -1178,13 +1234,16 @@ async function scanSite(url, { interaction = true, signal } = {}) {
     let settings = null, disclosureProbe = null, settingsOpenedVia = null, settingsProbeError = null;
     if (interaction && snapshot.banner) {
       stage = 'Einstellungen prüfen';
-      const candidateLabels = [...new Set((snapshot.settingsCandidates?.length ? snapshot.settingsCandidates : snapshot.settings ? [snapshot.settings] : []).map(button => button.text))];
+      const candidateLabels = [...(snapshot.triggeredBySettings ? [null] : []),
+        ...new Set((snapshot.settingsCandidates?.length ? snapshot.settingsCandidates : snapshot.settings ? [snapshot.settings] : []).map(button => button.text))];
       for (let index = 0; index < candidateLabels.length; index++) {
         try {
-        const current = await resetConsent(cdp, url, signal);
-        const candidate = current.settingsCandidates?.find(button => button.text === candidateLabels[index]) ||
-          (current.settings?.text === candidateLabels[index] ? current.settings : null);
-        if (!candidate || !await clickRect(cdp, candidate.rect)) continue;
+        let current = await resetConsent(cdp, url, signal);
+        const label = candidateLabels[index];
+        const candidate = label === null ? null : current.settingsCandidates?.find(button => button.text === label) ||
+          (current.settings?.text === label ? current.settings : null);
+        if (label !== null && (!candidate || !await clickRect(cdp, candidate.rect))) continue;
+        if (!current.banner) continue;
         let currentSettings = null, currentDisclosure = null;
         const probeSettings = async () => {
           for (let attempt = 0; attempt < 6; attempt++) {
@@ -1195,9 +1254,11 @@ async function scanSite(url, { interaction = true, signal } = {}) {
           }
         };
         await probeSettings();
-        const afterClick = await inspect(cdp);
-        if (afterClick.banner && afterClick.bannerText === current.bannerText && await clickVisibleControl(cdp, candidate)) {
-          await probeSettings();
+        if (candidate) {
+          const afterClick = await inspect(cdp);
+          if (afterClick.banner && afterClick.bannerText === current.bannerText && await clickVisibleControl(cdp, candidate)) {
+            await probeSettings();
+          }
         }
         const openedTargets = new Set();
         for (let opened = 0; opened < 8 && currentDisclosure?.target && (!currentDisclosure.cookieCount || !currentDisclosure.serviceCount || !(currentSettings?.categoryCount || currentSettings?.serviceCount)); opened++) {
@@ -1225,7 +1286,7 @@ async function scanSite(url, { interaction = true, signal } = {}) {
         }
         if ((currentSettings?.categoryCount || 0) + (currentSettings?.serviceCount || 0) > (settings?.categoryCount || 0) + (settings?.serviceCount || 0)) {
           settings = currentSettings;
-          settingsOpenedVia = candidate.text;
+          settingsOpenedVia = candidate?.text || current.triggeredBySettings;
         }
         if (currentDisclosure?.panelFound) disclosureProbe = {
           ...currentDisclosure,
