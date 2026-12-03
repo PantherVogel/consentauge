@@ -375,6 +375,15 @@ const SETTINGS_SCRIPT = `(() => {
   const usercentricsRoot = document.querySelector('#usercentrics-root');
   const nodes = usercentricsRoot?.children.length ? [usercentricsRoot, ...all(usercentricsRoot)] : all(document);
   const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 5 && r.height > 5 && s.display !== 'none' && s.visibility !== 'hidden' && !el.closest('[inert],[aria-hidden="true"]'); };
+  const detailFields = nodes.filter(el => el.matches('fieldset') && visible(el) && el.querySelector('legend') &&
+    [...el.querySelectorAll('button')].some(button => visible(button) && /^(?:details(?: anzeigen| verbergen)?|show details|hide details|view details)$/i.test((button.innerText || '').trim())));
+  if (detailFields.length) {
+    const categories = detailFields.filter(field => [...field.querySelectorAll('input[type="checkbox"],[role="switch"]')]
+      .some(input => !input.disabled && input.getAttribute('aria-disabled') !== 'true' && visible(input.closest('label') || input)));
+    if (categories.length) return { text: detailFields.map(field => (field.innerText || '').trim()).join(' | ').slice(0, 20000),
+      controls: categories.map(field => (field.querySelector('legend')?.innerText || '').trim()),
+      categoryCount: categories.length, serviceCount: 0 };
+  }
   const groupedCmp = nodes.find(el => el.id === 'cmp-settings' && visible(el));
   if (groupedCmp) {
     const categories = all(groupedCmp).filter(el => el.matches('input[type="checkbox"][id^="cookie-group-"]') && !el.disabled);
@@ -423,6 +432,25 @@ const DISCLOSURE_SCRIPT = `(() => {
   }
   const usercentricsRoot = document.querySelector('#usercentrics-root');
   const nodes = usercentricsRoot?.children.length ? [usercentricsRoot, ...all(usercentricsRoot)] : all(document);
+  const detailFields = nodes.filter(el => el.matches('fieldset') && visible(el) && el.querySelector('legend') &&
+    [...el.querySelectorAll('button')].some(button => visible(button) && /^(?:details(?: anzeigen| verbergen)?|show details|hide details|view details)$/i.test((button.innerText || '').trim())));
+  if (detailFields.length) {
+    const names = detailFields.flatMap(field => [...field.querySelectorAll('ul li')].filter(visible).map(item => {
+      const parts = [...item.querySelectorAll('p,dt,dd')].map(part => (part.innerText || '').trim());
+      const nameIndex = parts.findIndex(part => /^name:?$/i.test(part));
+      return nameIndex >= 0 ? parts[nameIndex + 1] || '' : '';
+    })).filter(Boolean);
+    const targetField = detailFields.find(field => [...field.querySelectorAll('button')]
+      .some(button => visible(button) && /^(?:details(?: anzeigen)?|show details|view details)$/i.test((button.innerText || '').trim())));
+    const target = targetField && [...targetField.querySelectorAll('button')]
+      .find(button => visible(button) && /^(?:details(?: anzeigen)?|show details|view details)$/i.test((button.innerText || '').trim()));
+    target?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const rect = target?.getBoundingClientRect();
+    return { serviceCount: new Set(names).size, cookieCount: detailFields.length,
+      serviceKind: 'Services', cookieKind: 'Cookie-Kategorien', panelFound: true,
+      target: rect ? { text: (target.innerText || '').trim(), key: (targetField.querySelector('legend')?.innerText || '').trim(),
+        rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } } : null };
+  }
   const groupedCmp = nodes.find(el => el.id === 'cmp-settings' && visible(el));
   if (groupedCmp) {
     const items = all(groupedCmp);
@@ -1331,15 +1359,16 @@ async function scanSite(url, { interaction = true, signal } = {}) {
         const openedTargets = new Set();
         for (let opened = 0; opened < 8 && currentDisclosure?.target && (!currentDisclosure.cookieCount || !currentDisclosure.serviceCount || !(currentSettings?.categoryCount || currentSettings?.serviceCount)); opened++) {
           const target = currentDisclosure.target;
-          if (openedTargets.has(target.text)) break;
-          openedTargets.add(target.text);
+          const targetKey = target.key || target.text;
+          if (openedTargets.has(targetKey)) break;
+          openedTargets.add(targetKey);
           if (!await clickRect(cdp, target.rect)) break;
           await delay(450, undefined, { signal });
           const openedSettings = await evaluate(cdp, SETTINGS_SCRIPT);
           if ((openedSettings?.categoryCount || 0) + (openedSettings?.serviceCount || 0) >
               (currentSettings?.categoryCount || 0) + (currentSettings?.serviceCount || 0)) currentSettings = openedSettings;
           let openedList = await evaluate(cdp, DISCLOSURE_SCRIPT);
-          if (openedList?.target?.text === target.text &&
+          if ((openedList?.target?.key || openedList?.target?.text) === targetKey &&
               (openedList?.cookieCount || 0) <= (currentDisclosure.cookieCount || 0) &&
               (openedList?.serviceCount || 0) <= (currentDisclosure.serviceCount || 0) &&
               await clickVisibleControl(cdp, target)) {
