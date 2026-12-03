@@ -219,7 +219,7 @@ const INSPECT_SCRIPT = `(() => {
     const text = (el.innerText || '').trim();
     const actions = all(el).filter(x => /^(BUTTON|A|INPUT)$/.test(x.tagName) || x.getAttribute('role') === 'button').filter(visible);
     const actionText = actions.map(x => (x.innerText || x.value || x.getAttribute('aria-label') || '').trim()).join(' ');
-    const hasDecisionButtons = /akzeptier|annehm|accept|zustimm/i.test(actionText) && /ablehn|reject|deny|notwendig|erforderlich|essenziel|essential|necessary/i.test(actionText);
+    const hasDecisionButtons = /akzeptier|annehm|accept|zustimm|geht klar|alles klar|einverstanden/i.test(actionText) && /ablehn|reject|deny|notwendig|erforderlich|essenziel|essential|necessary/i.test(actionText);
     const score = (style.position === 'fixed' ? 5 : 0) + (/cookie|consent|cmp|onetrust|usercentrics|didomi|borlabs|iubenda|cookiebot/i.test(el.id + ' ' + el.className) ? 4 : 0) + (el.getAttribute('role') === 'dialog' ? 4 : 0) + (el.matches('.brlbs-cmpnt-dialog') ? 12 : 0) + (hasDecisionButtons ? 8 : 0) + Math.min(actions.length, 5) - Math.min(text.length / 1500, 3) - (r.width * r.height > innerWidth * innerHeight * .9 ? 6 : 0);
     return { el, text, actions, score };
   }).filter(x => x.actions.length && x.text.length > 20).sort((a,b) => b.score - a.score);
@@ -248,11 +248,14 @@ const INSPECT_SCRIPT = `(() => {
       const color = style.backgroundColor.match(/^rgba?\\(([^)]+)\\)$/i)?.[1].split(',').map(Number);
       if (color && (color.length < 4 || color[3] >= .99)) { surface = style.backgroundColor; break; }
     }
-    return { text, rect: { x: r.x, y: r.y, width: r.width, height: r.height }, background: s.backgroundColor, surface, color: s.color, fontSize: parseFloat(s.fontSize), opacity: Number(s.opacity), el };
+    return { text, rect: { x: r.x, y: r.y, width: r.width, height: r.height }, background: s.backgroundColor, surface, color: s.color,
+      borderColor: s.borderTopColor, borderWidth: parseFloat(s.borderTopWidth), boxShadow: s.boxShadow,
+      fontSize: parseFloat(s.fontSize), opacity: Number(s.opacity), el };
   }).filter(x => x.text);
   function find(regex) { return buttonData.find(b => regex.test(b.text)); }
   const largest = candidates => candidates.sort((a, b) => b.rect.width * b.rect.height - a.rect.width * a.rect.height)[0];
-  const accept = largest(buttonData.filter(b => (/alle akzeptieren|alles akzeptieren|akzeptiere alle|akzeptieren|annehmen|accept all|accept|allow all|agree to all|alle zulassen|zustimmen|i agree|accepter tout/i.test(b.text) || /^ok(?:ay)?$/i.test(b.text)) && !/nicht|ablehnen|reject|decline|ohne|nur|only|notwendig|erforderlich|essenziel|essential|necessary/i.test(b.text)));
+  const consentLabel = best.text.match(/(?:mit|durch)\s+(?:einen?\s+)?klick\s+auf\s*[„"']([^“"']{2,60})[“"']\s*(?:willigst|stimmst|akzeptierst)/i)?.[1]?.trim();
+  const accept = largest(buttonData.filter(b => (/alle akzeptieren|alles akzeptieren|akzeptiere alle|akzeptieren|annehmen|accept all|accept|allow all|agree to all|alle zulassen|zustimmen|i agree|accepter tout|geht klar|alles klar|einverstanden/i.test(b.text) || /^ok(?:ay)?$/i.test(b.text) || consentLabel?.toLocaleLowerCase() === b.text.toLocaleLowerCase()) && !/nicht|ablehnen|reject|decline|ohne|nur|only|notwendig|erforderlich|essenziel|essential|necessary/i.test(b.text)));
   const reject = largest(buttonData.filter(b => /alle ablehnen|alles ablehnen|ablehnen|reject all|reject|\\bdeny\\b|decline|nur notwendige|nur erforderliche|nur essenzielle|only necessary|only essential|continue without|ohne zustimmung|refuse all|tout refuser/i.test(b.text)));
   const settingsPattern = /einstellungen|settings|preferences|präferenzen|anpassen|customi[sz]e|optionen|manage|verwalten|auswahl|konfigurieren/i;
   const settings = find(settingsPattern);
@@ -272,7 +275,8 @@ const INSPECT_SCRIPT = `(() => {
     return { kind, text: text.slice(0, 100), href: el.href, clickable: el === hit || el.contains(hit) };
   }).filter(x => x.kind);
   if (reject) reject.el.setAttribute('data-consentauge-reject', '1');
-  const plain = b => b && ({ text: b.text, rect: b.rect, background: b.background, surface: b.surface, color: b.color, fontSize: b.fontSize, opacity: b.opacity });
+  const plain = b => b && ({ text: b.text, rect: b.rect, background: b.background, surface: b.surface, color: b.color,
+    borderColor: b.borderColor, borderWidth: b.borderWidth, boxShadow: b.boxShadow, fontSize: b.fontSize, opacity: b.opacity });
   const settingsCandidates = buttonData.filter(b => b !== accept && b !== reject &&
     !/^ok(?:ay)?$/i.test(b.text) &&
     !/^[„“"']?alle\s+(?:akzeptieren|ablehnen)[„“"']?$/i.test(b.text) &&
@@ -605,6 +609,36 @@ const WITHDRAW_SCRIPT = `(() => {
   return fallback;
 })()`;
 
+const CONSENT_STATE_SCRIPT = `(() => {
+  const consentKey = /consent|cookie|privacy|cmp|(^|[_-])uc([_-]|$)|tcf|choice|optanon|didomi|borlabs|ccm/i;
+  const hash = value => {
+    let result = 2166136261;
+    for (let index = 0; index < value.length; index++) result = Math.imul(result ^ value.charCodeAt(index), 16777619);
+    return (result >>> 0).toString(16);
+  };
+  const entries = [];
+  for (const label of ['local', 'session']) {
+    try {
+      const storage = label === 'local' ? window.localStorage : window.sessionStorage;
+      for (let index = 0; index < Math.min(storage.length, 200); index++) {
+        const key = storage.key(index);
+        if (key && consentKey.test(key)) entries.push(label + ':' + key + ':' + hash(storage.getItem(key) || ''));
+      }
+    } catch {}
+  }
+  try {
+    for (const cookie of document.cookie.split(';')) {
+      const separator = cookie.indexOf('=');
+      if (separator < 0) continue;
+      const key = cookie.slice(0, separator).trim();
+      if (consentKey.test(key)) entries.push('cookie:' + key + ':' + hash(cookie.slice(separator + 1)));
+    }
+  } catch {}
+  let required = null;
+  try { if (typeof window.UC_UI?.isConsentRequired === 'function') required = window.UC_UI.isConsentRequired(); } catch {}
+  return { fingerprint: entries.sort().join('|'), required };
+})()`;
+
 function check(id, label, status, evidence) { return { id, label, status, evidence }; }
 function hostMatches(host, domain) { return host === domain || host.endsWith(`.${domain}`); }
 function providerFor(value) {
@@ -780,6 +814,23 @@ function textContrast(button) {
   return (light + .05) / (dark + .05);
 }
 
+function colorDistance(first, second) {
+  if (!first || !second) return null;
+  return Math.hypot(...first.channels.map((channel, index) => channel - second.channels[index]));
+}
+
+function fillProminence(button) {
+  const fill = rgbColor(button.background), surface = rgbColor(button.surface);
+  if (!fill || !surface || surface.alpha < .99) return null;
+  return fill.alpha < .5 ? 0 : colorDistance(fill, surface);
+}
+
+function visibleOutline(button) {
+  const border = rgbColor(button.borderColor), surface = rgbColor(button.surface);
+  return Number(button.borderWidth) >= 1 && colorDistance(border, surface) > 55 ||
+    !!button.boxShadow && button.boxShadow !== 'none';
+}
+
 function buttonParity(accept, reject) {
   const width = reject.rect.width / Math.max(1, accept.rect.width);
   const height = reject.rect.height / Math.max(1, accept.rect.height);
@@ -800,11 +851,15 @@ function buttonParity(accept, reject) {
   const acceptContrast = textContrast(accept), rejectContrast = textContrast(reject);
   const poorReadability = rejectContrast !== null && rejectContrast < 3 &&
     (acceptContrast === null || acceptContrast >= 3);
-  const clearDisadvantage = area < .55 || (area < .7 && strongFillDifference) || font < .8 || opacity < .65 || poorReadability;
+  const acceptProminence = fillProminence(accept), rejectProminence = fillProminence(reject);
+  const blendedReject = acceptProminence !== null && rejectProminence !== null &&
+    acceptProminence >= 75 && rejectProminence <= 25 && !visibleOutline(reject);
+  const clearDisadvantage = area < .55 || (area < .7 && strongFillDifference) || font < .8 || opacity < .65 || poorReadability || blendedReject;
   const moderateDisadvantage = area < .85 || font < .95 || opacity < .9 || strongFillDifference ||
     (rejectContrast !== null && acceptContrast !== null && rejectContrast < acceptContrast * .65);
   const status = clearDisadvantage ? 'fail' : moderateDisadvantage ? 'notice' : 'pass';
   const styling = poorReadability ? 'Der Ablehnen-Text hat zu wenig Kontrast und ist deutlich schlechter lesbar.' :
+    blendedReject ? 'Akzeptieren hebt sich als gefüllter Button deutlich vom Banner ab; Ablehnen verschmilzt ohne sichtbare Umrandung mit dem Hintergrund.' :
     clearDisadvantage ? 'Ablehnen ist deutlich kleiner oder weniger sichtbar.' :
     strongFillDifference ? 'Akzeptieren ist optisch stärker hervorgehoben; Gestaltungshinweis zur Sichtbarkeit von Ablehnen.' :
     status === 'notice' ? 'Leichter Unterschied in Größe, Schrift oder Sichtbarkeit; Gestaltungshinweis.' :
@@ -1052,6 +1107,8 @@ async function actionTest(cdp, url, key, signal, initialSnapshot = null) {
   }
   const button = before[key];
   if (!button) return { worked: before.banner ? false : null, reason: before.banner ? `Schaltfläche „${key === 'accept' ? 'Akzeptieren' : 'Ablehnen'}“ fehlt.` : 'CMP-Banner in dieser Testsitzung nicht geladen.' };
+  let consentBefore = null;
+  try { consentBefore = await evaluate(cdp, CONSENT_STATE_SCRIPT); } catch {}
   recording = key === 'reject';
   const clicked = await clickRect(cdp, button.rect);
   if (clicked !== true) { recording = false; return { worked: null, reason: clicked === null ? 'Klickversuch überschritt das Zeitlimit; Funktion nicht verifiziert.' : 'Schaltfläche liegt außerhalb des sichtbaren Bereichs.' }; }
@@ -1063,7 +1120,14 @@ async function actionTest(cdp, url, key, signal, initialSnapshot = null) {
   recording = false;
   const dismissed = !after.banner;
   if (!dismissed) return { worked: false, reason: 'Banner bleibt nach Klick sichtbar.' };
-  return { worked: true, reason: 'Banner verschwindet nach dem Klick.', postRequests: postRequests.slice(), bannerSnapshot: before };
+  let consentAfter = null;
+  try { consentAfter = await evaluate(cdp, CONSENT_STATE_SCRIPT); } catch {}
+  const recorded = !!consentBefore && !!consentAfter && (
+    consentBefore.fingerprint !== consentAfter.fingerprint || consentBefore.required === true && consentAfter.required === false);
+  return { worked: recorded ? true : null, dismissed: true,
+    reason: recorded ? `„${button.text}“: Banner verschwindet und Consent-Entscheidung wird gespeichert.` :
+      `„${button.text}“: Banner verschwindet, aber eine gespeicherte Consent-Entscheidung ist nicht nachweisbar.`,
+    postRequests: postRequests.slice(), bannerSnapshot: before, decisionFingerprint: consentAfter?.fingerprint || null };
 }
 async function freshDecision(url, key, signal, { headless = false } = {}) {
   const session = await launch(signal, { headless });
@@ -1071,7 +1135,7 @@ async function freshDecision(url, key, signal, { headless = false } = {}) {
     await session.cdp.send('Network.enable');
     await session.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     const result = await actionTest(session.cdp, url, key, signal);
-    if (key === 'accept' && result.worked) result.withdrawal = await probeWithdrawal(session.cdp, signal, result.bannerSnapshot);
+    if (key === 'accept' && result.dismissed) result.withdrawal = await probeWithdrawal(session.cdp, signal, result.bannerSnapshot);
     return result;
   } finally { await session.stop(); }
 }
@@ -1107,8 +1171,12 @@ function evaluateChecks({ snapshot, initialRequests, rejectedRequests = [], sett
     buttonsStatus = cmpUnobserved ? 'unknown' : 'fail';
     buttonsEvidence = cmpUnobserved ? 'CMP-Banner im Test-Browser nicht sichtbar; Schaltflächen nicht prüfbar.' : `Erste Ebene: Annahme-Button ${snapshot.accept ? `„${snapshot.accept.text}“ vorhanden` : 'fehlt'}, Ablehnen ${snapshot.reject ? `„${snapshot.reject.text}“ vorhanden` : 'fehlt'}.`;
   } else if (interaction) {
-    buttonsStatus = accept?.worked === true && reject?.worked === true ? 'pass' : accept?.worked === null || reject?.worked === null ? 'unknown' : 'fail';
-    buttonsEvidence = `Akzeptieren: ${accept?.reason || 'nicht geprüft'} Ablehnen: ${reject?.reason || 'nicht geprüft'}`;
+    const sameDecision = accept?.worked === true && reject?.worked === true &&
+      accept.decisionFingerprint && accept.decisionFingerprint === reject.decisionFingerprint;
+    buttonsStatus = sameDecision || accept?.worked === null || reject?.worked === null ? 'unknown' :
+      accept?.worked === true && reject?.worked === true ? 'pass' : 'fail';
+    buttonsEvidence = `Akzeptieren: ${accept?.reason || 'nicht geprüft'} Ablehnen: ${reject?.reason || 'nicht geprüft'}` +
+      (sameDecision ? ' Beide Klicks führten zum gleichen gespeicherten Consent-Zustand; Wirkung der Entscheidungen nicht eindeutig getrennt.' : '');
   }
   checks.push(check('buttons', 'Akzeptieren und Ablehnen funktionieren', buttonsStatus, buttonsEvidence));
   let parity = 'unknown', parityEvidence = 'Beide Schaltflächen müssen sichtbar sein.';
@@ -1204,7 +1272,7 @@ async function scanSite(url, { interaction = true, signal } = {}) {
       phase = 'accepted';
       try {
         accept = await actionTest(cdp, url, 'accept', signal, snapshot);
-        if (accept.worked) {
+        if (accept.dismissed) {
           try { cookies = (await cdp.send('Network.getAllCookies')).cookies || []; } catch {}
           stage = 'Widerruf prüfen';
           withdrawal = await probeWithdrawal(cdp, signal, snapshot);
@@ -1219,7 +1287,7 @@ async function scanSite(url, { interaction = true, signal } = {}) {
         try { retry = await freshDecision(url, 'accept', signal, { headless: useHeadless }); }
         catch (error) { if (signal?.aborted) throw error; retry = { worked: null, reason: error.message }; }
         accept = decisionAfterRetry(accept, retry);
-        if (retry.worked === true) withdrawal = retry.withdrawal;
+        if (retry.dismissed && retry.withdrawal) withdrawal = retry.withdrawal;
       }
       stage = 'Ablehnen testen';
       try { reject = await freshDecision(url, 'reject', signal, { headless: useHeadless }); }

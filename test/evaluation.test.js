@@ -228,6 +228,18 @@ test('Button-Farben allein sind kein Fehler; klar schlechtere Lesbarkeit oder Gr
   assert.match(shorter.evidence, /100 % Breite, 60 % Höhe, 60 % Fläche/);
 });
 
+test('Akzeptieren und Ablehnen mit gleichem gespeichertem Consent-Zustand bleiben unklar', () => {
+  const button = { text: 'Alle akzeptieren', rect: { width: 150, height: 40 }, fontSize: 14, opacity: 1,
+    background: 'rgb(20, 40, 100)' };
+  const checks = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, accept: button,
+    reject: { ...button, text: 'Alle ablehnen' } }, initialRequests: [], legalViews: {}, interaction: true,
+    accept: { worked: true, reason: 'gespeichert', decisionFingerprint: 'same' },
+    reject: { worked: true, reason: 'gespeichert', decisionFingerprint: 'same' } });
+  const result = checks.find(check => check.id === 'buttons');
+  assert.equal(result.status, 'unknown');
+  assert.match(result.evidence, /gleichen gespeicherten Consent-Zustand/);
+});
+
 test('Fehlender Widerrufslink nach dem Akzeptieren ist nicht erfüllt', () => {
   const checks = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' } }, initialRequests: [],
     legalViews: {}, accept: { worked: null, reason: 'Banner verschwindet; Speicherung nicht verifizierbar.' },
