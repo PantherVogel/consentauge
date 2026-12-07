@@ -1,4 +1,5 @@
 const PDFDocument = require('pdfkit');
+const { summarizeChecks } = require('./score');
 
 const PAGE = { width: 595.28, height: 841.89, left: 42, right: 42, bottom: 764 };
 const WIDTH = PAGE.width - PAGE.left - PAGE.right;
@@ -62,13 +63,29 @@ function drawBase(doc, first, site) {
   }
 }
 
-function drawSummary(doc, site, checks) {
-  const counts = {
-    pass: checks.filter(check => check.status === 'pass').length,
-    fail: checks.filter(check => check.status === 'fail').length,
-    notice: checks.filter(check => check.status === 'notice').length,
-    unknown: checks.filter(check => check.status === 'unknown').length
+function buildOverview(checks) {
+  const summary = summarizeChecks(checks);
+  const selected = status => checks.filter(check => check.status === status).map(check => check.label ||
+    CRITERIA.find(([id]) => id === check.id)?.[1] || check.id);
+  const briefList = items => `${items.slice(0, 2).join(' · ')}${items.length > 2 ? ` und ${items.length - 2} weitere` : ''}`;
+  if (summary.fail) return {
+    status: 'fail', badge: 'AUFFÄLLIG', headline: `${summary.fail} ${summary.fail === 1 ? 'Kriterium ist' : 'Kriterien sind'} auffällig.`,
+    body: `${briefList(selected('fail'))}.${summary.unknown ? ` ${summary.unknown} ${summary.unknown === 1 ? 'Kriterium bleibt' : 'Kriterien bleiben'} unklar.` : ''}`
   };
+  if (summary.unknown) return {
+    status: 'unknown', badge: 'NOCH OFFEN', headline: 'Die Gesamtbewertung ist noch nicht eindeutig.',
+    body: `${summary.unknown} ${summary.unknown === 1 ? 'Kriterium bleibt' : 'Kriterien bleiben'} unklar: ${briefList(selected('unknown'))}.`
+  };
+  if (summary.notice) return {
+    status: 'notice', badge: 'HINWEISE', headline: 'Keine roten Befunde, aber Hinweise vorhanden.',
+    body: `${briefList(selected('notice'))}. Die Details stehen bei den Prüfkriterien.`
+  };
+  return { status: 'pass', badge: 'UNAUFFÄLLIG', headline: 'Alle neun Kriterien sind technisch erfüllt.',
+    body: 'Im beobachteten Scan gab es keine auffälligen oder ungeklärten Kriterien.' };
+}
+
+function drawSummary(doc, site, checks) {
+  const counts = summarizeChecks(checks);
   doc.font('Helvetica-Bold').fontSize(7.5).fillColor(COLORS.muted).text('GEPRÜFTE WEBSEITE', PAGE.left, 126);
   doc.font('Helvetica').fontSize(9.2).fillColor(COLORS.ink)
     .text(printable(site.url, 190), PAGE.left, 139, { width: 343, height: 24, ellipsis: true, link: site.url, underline: true });
@@ -88,11 +105,24 @@ function drawSummary(doc, site, checks) {
     doc.font('Helvetica-Bold').fontSize(22).fillColor(color).text(String(count).padStart(2, '0'), x + 11, 179);
     doc.font('Helvetica-Bold').fontSize(7).fillColor(color).text(label, x + 53, 193);
   });
-  doc.font('Helvetica-Bold').fontSize(11).fillColor(COLORS.ink).text('Die neun Prüfkriterien', PAGE.left, 242);
+  const overview = buildOverview(checks);
+  const overviewY = 236, overviewHeight = 82;
+  doc.roundedRect(PAGE.left, overviewY, WIDTH, overviewHeight, 5).fill(COLORS.white);
+  doc.roundedRect(PAGE.left, overviewY, WIDTH, overviewHeight, 5).lineWidth(0.7).strokeColor(COLORS.line).stroke();
+  doc.rect(PAGE.left, overviewY + 6, 3, overviewHeight - 12).fill(COLORS[overview.status]);
+  doc.font('Helvetica-Bold').fontSize(7.5).fillColor(COLORS.muted).text('KURZÜBERBLICK', PAGE.left + 13, overviewY + 11);
+  doc.roundedRect(439, overviewY + 9, 98, 18, 3).fill(COLORS[`${overview.status}Bg`]);
+  doc.font('Helvetica-Bold').fontSize(7).fillColor(COLORS[overview.status])
+    .text(overview.badge, 439, overviewY + 14, { width: 98, align: 'center', lineBreak: false });
+  doc.font('Helvetica-Bold').fontSize(10).fillColor(COLORS.ink)
+    .text(overview.headline, PAGE.left + 13, overviewY + 33, { width: WIDTH - 28, height: 15, ellipsis: true });
+  doc.font('Helvetica').fontSize(8.5).fillColor(COLORS.muted)
+    .text(overview.body, PAGE.left + 13, overviewY + 52, { width: WIDTH - 28, height: 25, ellipsis: true, lineGap: 1 });
+  doc.font('Helvetica-Bold').fontSize(11).fillColor(COLORS.ink).text('Die neun Prüfkriterien', PAGE.left, 337);
   doc.font('Helvetica').fontSize(8.2).fillColor(COLORS.muted)
-    .text('Befund und Beobachtung aus dem letzten Scan', 316, 244, { width: 237, align: 'right' });
-  doc.moveTo(PAGE.left, 261).lineTo(PAGE.left + WIDTH, 261).lineWidth(0.7).strokeColor(COLORS.line).stroke();
-  return 268;
+    .text('Befund und Beobachtung aus dem letzten Scan', 316, 339, { width: 237, align: 'right' });
+  doc.moveTo(PAGE.left, 356).lineTo(PAGE.left + WIDTH, 356).lineWidth(0.7).strokeColor(COLORS.line).stroke();
+  return 363;
 }
 
 function drawContinuation(doc) {
@@ -185,4 +215,4 @@ function createAuditPdf(site) {
   return ready;
 }
 
-module.exports = { createAuditPdf };
+module.exports = { createAuditPdf, buildOverview };

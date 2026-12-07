@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
-const { createAuditPdf } = require('../src/audit-pdf');
+const { createAuditPdf, buildOverview } = require('../src/audit-pdf');
 
 const ids = ['trackers', 'banner', 'buttons', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal'];
 const completeSite = {
@@ -21,6 +21,14 @@ test('Mini-Audit erzeugt ein PDF mit allen neun Befunden und längerer Beobachtu
   assert.equal(pdf.subarray(0, 8).toString('ascii'), '%PDF-1.3');
   assert.ok(pdf.length > 3000);
   assert.match(pdf.toString('latin1'), /\/Type \/Page\b/);
+});
+
+test('Kurzüberblick nennt den wichtigsten Befund und kennzeichnet offene Kriterien', () => {
+  const overview = buildOverview(completeSite.result.checks);
+  assert.equal(overview.badge, 'AUFFÄLLIG');
+  assert.match(overview.headline, /1 Kriterium ist auffällig/);
+  assert.match(overview.body, /Kriterium 3/);
+  assert.match(overview.body, /1 Kriterium bleibt unklar/);
 });
 
 test('Mini-Audit setzt einen vollständigen Scan voraus', () => {
