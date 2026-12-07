@@ -1,0 +1,18 @@
+{
+  "taxonomySource": "https://github.com/duckduckgo/tracker-radar/blob/main/docs/CATEGORIES.md",
+  "note": "Kuratierte lokale Zuordnung nach Tracker-Radar-Kategorien; kein vollständiger Import der Tracker-Radar-Datenbank.",
+  "services": [
+    { "name": "Google Analytics", "domains": ["google-analytics.com", "analytics.google.com"], "category": "Analytics", "level": "fail", "type": "Analyse-/Werbedienst kontaktiert" },
+    { "name": "Google Ads", "domains": ["doubleclick.net", "googleadservices.com", "googlesyndication.com"], "category": "Ad Motivated Tracking", "level": "fail", "type": "Analyse-/Werbedienst kontaktiert" },
+    { "name": "Meta/Facebook", "domains": ["facebook.net", "facebook.com"], "category": "Action Pixels", "level": "fail", "type": "Analyse-/Werbedienst kontaktiert" },
+    { "name": "Microsoft Clarity", "domains": ["clarity.ms"], "category": "Session Replay", "level": "fail", "type": "Analyse-/Werbedienst kontaktiert" },
+    { "name": "Hotjar", "domains": ["hotjar.com"], "category": "Session Replay", "level": "fail", "type": "Analyse-/Werbedienst kontaktiert" },
+    { "name": "TikTok", "domains": ["tiktok.com"], "category": "Ad Motivated Tracking", "level": "fail", "type": "Analyse-/Werbedienst kontaktiert" },
+    { "name": "Klaviyo", "domains": ["klaviyo.com"], "category": "Third-Party Analytics Marketing", "level": "fail", "type": "Marketingdienst kontaktiert" },
+    { "name": "Google Fonts", "domains": ["fonts.googleapis.com", "fonts.gstatic.com"], "category": "CDN", "level": "notice", "type": "Schriftdateien geladen; kein Tracking-Event belegt" },
+    { "name": "Cloudflare CDN", "domains": ["cdnjs.cloudflare.com"], "category": "CDN", "level": "notice", "type": "CDN-Ressource geladen; kein Tracking-Event belegt" },
+    { "name": "jsDelivr", "domains": ["cdn.jsdelivr.net"], "category": "CDN", "level": "notice", "type": "CDN-Ressource geladen; kein Tracking-Event belegt" },
+    { "name": "unpkg", "domains": ["unpkg.com"], "category": "CDN", "level": "notice", "type": "CDN-Ressource geladen; kein Tracking-Event belegt" },
+    { "name": "Google Tag Manager", "domains": ["googletagmanager.com"], "category": "Tag Manager", "level": "notice", "type": "Tag-Manager geladen; kein Tracking-Event belegt" }
+  ]
+}

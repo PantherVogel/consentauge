@@ -1,11 +1,6 @@
 const CHECK_IDS = new Set(['trackers', 'banner', 'buttons', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal']);
 const STATUSES = new Set(['pass', 'fail', 'notice', 'unknown']);
-
-function updateScore(result) {
-  if (result?.status !== 'complete' || !Array.isArray(result.checks)) return;
-  result.score = result.checks.some(check => check.status === 'unknown') ? null :
-    Math.round(100 * result.checks.filter(check => check.status === 'pass').length / result.checks.length);
-}
+const { updateScore } = require('./score');
 
 function applyManualChecks(site, result) {
   if (result?.status !== 'complete' || !Array.isArray(result.checks)) return result;

@@ -1,6 +1,57 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { evaluateChecks, inspectAfterPageInteraction, probeWithdrawal, firedRequest, trackingEndpoints, trackingScriptLoads, advertisingEndpoints, thirdPartyHosts, challengeReason, scripts } = require('../src/scanner');
+const { evaluateChecks, decisionAfterRetry, inspectAfterPageInteraction, probeWithdrawal, firedRequest, trackingEndpoints, trackingScriptLoads, advertisingEndpoints, thirdPartyHosts, trackingCookies, challengeReason, scripts } = require('../src/scanner');
+
+test('zweiter Ablehnungsversuch behält beobachtete Anfragen und Cookies aus beiden Versuchen', () => {
+  const result = decisionAfterRetry({ worked: null, reason: 'unklar', postRequests: ['https://ads.example/a'],
+    postCookies: [{ name: '_ga' }] }, { worked: true, reason: 'gespeichert', postRequests: ['https://ads.example/b'],
+    postCookies: [{ name: '_fbp' }] });
+  assert.equal(result.worked, true);
+  assert.deepEqual(result.postRequests, ['https://ads.example/a', 'https://ads.example/b']);
+  assert.deepEqual(result.postCookies.map(cookie => cookie.name), ['_ga', '_fbp']);
+});
+const { sameDecision, googleConsentSignals } = require('../src/consent-adapters');
+
+test('CMP-Adapter vergleicht Entscheidungen statt wechselnder Consent-IDs', () => {
+  assert.equal(sameDecision({ fingerprint: 'a', adapters: { cookiebot: { marketing: false, statistics: false } } },
+    { fingerprint: 'b', adapters: { cookiebot: { marketing: false, statistics: false } } }), true);
+  assert.equal(sameDecision({ fingerprint: 'a', adapters: { tcf: { 1: true, 7: true } } },
+    { fingerprint: 'b', adapters: { tcf: { 1: false, 7: true } } }), false);
+  assert.equal(sameDecision({ adapters: { cookiebot: { marketing: false }, googleConsentMode: { ad_storage: true } } },
+    { adapters: { cookiebot: { marketing: false }, googleConsentMode: { ad_storage: false } } }), false);
+  assert.deepEqual(googleConsentSignals(['https://www.google-analytics.com/g/collect?gcs=G100&gcd=11r1r1r1r5'])[0],
+    { host: 'www.google-analytics.com', gcs: 'G100', gcd: '11r1r1r1r5', adStorage: 'denied', analyticsStorage: 'denied' });
+  const tracker = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://example.de/' },
+    initialRequests: ['https://www.google-analytics.com/g/collect?gcs=G100&gcd=11r1r1r1r5'], legalViews: {}, interaction: false })
+    .find(check => check.id === 'trackers');
+  assert.equal(tracker.status, 'unknown');
+  assert.match(tracker.evidence, /ad_storage denied, analytics_storage denied/);
+  const gcdOnly = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://example.de/' },
+    initialRequests: ['https://www.google-analytics.com/g/collect?gcd=11r1r1r1r5'], legalViews: {}, interaction: false })
+    .find(check => check.id === 'trackers');
+  assert.equal(gcdOnly.status, 'fail');
+});
+
+test('bekannte Tracking-Cookies vor Zustimmung und nach Ablehnung werden getrennt bewertet', () => {
+  const snapshot = { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://beispiel.de/' };
+  const checks = evaluateChecks({ snapshot, initialRequests: [], initialCookies: [{ name: '_ga_ABC', domain: '.beispiel.de' }],
+    rejectedRequests: [], rejectedCookies: [{ name: '_fbp', domain: '.beispiel.de' }, { name: 'CookieConsent', domain: '.beispiel.de' }],
+    legalViews: {}, interaction: false });
+  const tracker = checks.find(check => check.id === 'trackers');
+  assert.equal(tracker.status, 'fail');
+  assert.match(tracker.evidence, /Vor Zustimmung auffällig:[\s\S]*Google Analytics — Tracking-Cookie _ga_ABC/);
+  assert.match(tracker.evidence, /Nach Ablehnen auffällig:[\s\S]*Meta\/Facebook — Tracking-Cookie _fbp/);
+  assert.equal(trackingCookies([{ name: 'CookieConsent' }, { name: '_gid' }]).length, 1);
+});
+
+test('optionale Vorauswahl macht die granulare Auswahl auffällig', () => {
+  const checks = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://beispiel.de/' },
+    initialRequests: [], legalViews: {}, interaction: true,
+    settings: { categoryCount: 2, serviceCount: 0, preselected: ['Marketing'] } });
+  const selection = checks.find(check => check.id === 'granularity');
+  assert.equal(selection.status, 'fail');
+  assert.match(selection.evidence, /Optionale Auswahl bereits aktiviert: Marketing/);
+});
 
 test('Zeitlimit bei der Widerrufsprüfung verwirft nicht den gesamten Scan', async () => {
   const cdp = { send: async () => { throw new Error('Runtime.evaluate: Zeitüberschreitung'); } };
@@ -67,6 +118,7 @@ test('Tag-Manager-Laden zählt nicht als Tracking-Event, GA4 Collect schon', () 
   assert.equal(firedRequest('https://www.googletagmanager.com/gtag/js?id=G-123'), null);
   assert.equal(firedRequest('https://www.google-analytics.com/g/collect?v=2'), 'Google Analytics');
   assert.equal(firedRequest('https://www.facebook.com/tr?id=123'), 'Meta/Facebook');
+  assert.equal(firedRequest('https://www.google.de/pagead/1p-conversion/123'), 'Google Ads');
   assert.equal(firedRequest('https://analytics.tiktok.com/i18n/pixel/events.js'), null);
   assert.equal(firedRequest('https://analytics.tiktok.com/api/v2/pixel/act'), 'TikTok');
   assert.deepEqual(trackingEndpoints(['https://www.facebook.com/tr?id=123', 'https://www.facebook.com/tr?id=456']), [
@@ -156,15 +208,20 @@ test('bekannte Marketing-Skripte werden als Skriptabrufe und nicht als Tracking-
   assert.match(tracker.evidence, /Event nicht belegt/);
 });
 
-test('Unbekannte externe Hosts ergeben eine manuelle Prüfung statt eines grünen Tracker-Befunds', () => {
+test('Google Fonts ergibt einen Hinweis; unbekannte externe Hosts bleiben unklar', () => {
   const requests = ['https://www.example.de/', 'https://cdn.example.de/app.js', 'https://fonts.googleapis.com/css2?family=Roboto'];
   assert.deepEqual(thirdPartyHosts(requests, 'https://www.example.de/'), ['fonts.googleapis.com']);
   const checks = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.example.de/' },
     initialRequests: requests, legalViews: {}, interaction: false });
   const tracker = checks.find(item => item.id === 'trackers');
-  assert.equal(tracker.status, 'unknown');
-  assert.match(tracker.evidence, /Vor Zustimmung nicht eindeutig/);
-  assert.match(tracker.evidence, /Unbekannter Dienst \(fonts.googleapis.com\)/);
+  assert.equal(tracker.status, 'notice');
+  assert.match(tracker.evidence, /Google Fonts — Schriftdateien geladen/);
+  const unknown = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.example.de/' },
+    initialRequests: ['https://unknown.example.net/script.js'], legalViews: {}, interaction: false }).find(item => item.id === 'trackers');
+  assert.equal(unknown.status, 'unknown');
+  assert.match(unknown.evidence, /Unbekannter Dienst/);
+  assert.deepEqual(thirdPartyHosts(['https://static.shop.example.co.uk/a.js', 'https://other.example.co.uk/b.js'],
+    'https://www.example.co.uk/'), []);
 });
 
 test('Google Maps und Calendly vor Einwilligung sind auffällig, OneTrust nicht', () => {

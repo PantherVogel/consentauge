@@ -17,7 +17,7 @@ const CRITERIA = [
   ['disclosure', 'Listen für Services und Cookies vorhanden', 'Zeigt die CMP Listen für Dienste sowie Cookies oder Cookie-Zwecke? Ihre Vollständigkeit wird nicht bewertet.'],
   ['legalLinks', 'Impressum und Datenschutz im Banner anklickbar', 'Sind die Links zu Impressum und Datenschutz direkt im Banner sichtbar und anklickbar?'],
   ['legalViews', 'Rechtstexte ohne Blockade lesbar', 'Lassen sich Impressum und Datenschutz öffnen und trotz des Banners lesen?'],
-  ['granularity', 'Granulare Auswahl möglich', 'Können optionale Kategorien oder einzelne Dienste getrennt gewählt werden, auch in den erweiterten Einstellungen?'],
+  ['granularity', 'Granulare Auswahl ohne Vorauswahl', 'Können optionale Kategorien oder Dienste getrennt gewählt werden, und sind sie vor der Einwilligung nicht bereits aktiviert?'],
   ['withdrawal', 'Einwilligung einfach widerrufbar', 'Lassen sich die Consent-Einstellungen später über einen dauerhaften Button oder Link wieder öffnen?']
 ];
 
