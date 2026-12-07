@@ -28,6 +28,7 @@ const CONSENT_STATE_SCRIPT = `(async () => {
     }
   } catch {}
   const adapters = {};
+  let googleConsentHistory = null;
   const boolMap = values => Object.fromEntries(Object.entries(values || {}).filter(([, value]) => typeof value === 'boolean').sort(([a], [b]) => a.localeCompare(b)));
   try {
     if (typeof window.__tcfapi === 'function') {
@@ -45,13 +46,22 @@ const CONSENT_STATE_SCRIPT = `(async () => {
   } catch {}
   try {
     const layer = Array.isArray(window.dataLayer) ? window.dataLayer : [];
-    const google = {};
+    const google = {}, defaults = {}, updates = {};
+    let defaultSeen = false, updateSeen = false;
     for (const item of layer) {
-      if (item?.[0] === 'consent' && ['default', 'update'].includes(item[1]) && item[2])
+      if (item?.[0] === 'consent' && ['default', 'update'].includes(item[1]) && item[2]) {
+        const target = item[1] === 'default' ? defaults : updates;
+        if (item[1] === 'default') defaultSeen = true;
+        else updateSeen = true;
         for (const key of ['ad_storage', 'analytics_storage', 'ad_user_data', 'ad_personalization'])
-          if (item[2][key] === 'granted' || item[2][key] === 'denied') google[key] = item[2][key] === 'granted';
+          if (item[2][key] === 'granted' || item[2][key] === 'denied') {
+            target[key] = item[2][key] === 'granted';
+            google[key] = target[key];
+          }
+      }
     }
     if (Object.keys(google).length) adapters.googleConsentMode = boolMap(google);
+    googleConsentHistory = { defaultSeen, updateSeen, defaults: boolMap(defaults), updates: boolMap(updates) };
   } catch {}
   try {
     const api = window.__ucCmp || window.UC_UI;
@@ -93,7 +103,7 @@ const CONSENT_STATE_SCRIPT = `(async () => {
   } catch {}
   let required = null;
   try { if (typeof window.UC_UI?.isConsentRequired === 'function') required = window.UC_UI.isConsentRequired(); } catch {}
-  return { fingerprint: entries.sort().join('|'), required, adapters };
+  return { fingerprint: entries.sort().join('|'), required, adapters, googleConsentHistory };
 })()`;
 
 function sameDecision(accept, reject) {
@@ -127,4 +137,32 @@ function googleConsentSignals(requests) {
   return found;
 }
 
-module.exports = { CONSENT_STATE_SCRIPT, sameDecision, googleConsentSignals };
+function evaluateGoogleConsentMode({ initialState, accept, initialRequests = [], acceptedRequests = [] } = {}) {
+  const before = accept?.consentBefore?.googleConsentHistory || initialState?.googleConsentHistory;
+  const initial = initialState?.googleConsentHistory;
+  const after = accept?.consentState?.googleConsentHistory;
+  const beforeSignals = googleConsentSignals(initialRequests).filter(item => item.gcs && item.adStorage !== 'unknown');
+  const afterSignals = googleConsentSignals(acceptedRequests).filter(item => item.gcs && item.adStorage !== 'unknown');
+  if ([...Object.values(initial?.defaults || {}), ...Object.values(before?.defaults || {})].some(value => value === true) || beforeSignals.some(item =>
+    item.adStorage === 'granted' || item.analyticsStorage === 'granted')) return {
+    status: 'fail', evidence: 'Google Consent Mode meldet bereits vor einer Entscheidung einen gewährten optionalen Consent-Zustand.' };
+  const changedByCommand = after?.updateSeen && Object.keys(after.updates || {}).some(key =>
+    before?.defaults?.[key] === false && before?.updates?.[key] !== true && after.updates[key] === true);
+  const changedOnWire = beforeSignals.some(first => afterSignals.some(last =>
+    first.adStorage === 'denied' && last.adStorage === 'granted' ||
+    first.analyticsStorage === 'denied' && last.analyticsStorage === 'granted'));
+  if (changedByCommand && (before?.defaultSeen || after?.defaultSeen)) return {
+    status: 'pass', evidence: 'Google Consent Mode: Standardzustand und Aktualisierung nach Zustimmung in der Data Layer beobachtet.' };
+  if (changedOnWire) return { status: 'pass', evidence: 'Google Consent Mode: Einwilligungssignal in Google-Anfragen wechselte nach Zustimmung von denied zu granted.' };
+  const googleMeasurement = [...initialRequests, ...acceptedRequests].some(request => {
+    try { const url = new URL(request); return /(^|\.)(google-analytics\.com|analytics\.google\.com|googleadservices\.com|doubleclick\.net)$/.test(url.hostname) ||
+      /(^|\.)(googletagmanager\.com)$/.test(url.hostname) && /\/gtag\/js/.test(url.pathname); } catch { return false; }
+  });
+  if (!googleMeasurement) return { status: 'unknown', evidence: 'Keine Google-Messdienste beobachtet; ein Einsatz des Google Consent Mode ist hier nicht erforderlich oder nicht prüfbar.' };
+  if (!accept?.dismissed) return { status: 'unknown', evidence: 'Google-Messdienste beobachtet; eine Zustimmung und anschließende Aktualisierung konnten nicht zuverlässig getestet werden.' };
+  if (!before?.defaultSeen && !after?.defaultSeen && !beforeSignals.length && !afterSignals.length) return {
+    status: 'fail', evidence: 'Google-Messdienste beobachtet, aber weder ein Consent-Mode-Standardzustand noch ein verwertbares gcs-Signal gefunden.' };
+  return { status: 'unknown', evidence: 'Google Consent Mode erkennbar, aber eine Aktualisierung nach Zustimmung wurde weder in der Data Layer noch in vergleichbaren Google-Anfragen nachgewiesen.' };
+}
+
+module.exports = { CONSENT_STATE_SCRIPT, sameDecision, googleConsentSignals, evaluateGoogleConsentMode };

@@ -1,4 +1,4 @@
-const CHECK_IDS = new Set(['trackers', 'banner', 'buttons', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal']);
+const CHECK_IDS = new Set(['trackers', 'banner', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal', 'consentMode']);
 const STATUSES = new Set(['pass', 'fail', 'notice', 'unknown']);
 const { updateScore } = require('./score');
 

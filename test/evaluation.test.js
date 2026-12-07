@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const vm = require('node:vm');
 const { evaluateChecks, decisionAfterRetry, inspectAfterPageInteraction, probeWithdrawal, firedRequest, trackingEndpoints, trackingScriptLoads, advertisingEndpoints, thirdPartyHosts, trackingCookies, challengeReason, scripts } = require('../src/scanner');
 
 test('zweiter Ablehnungsversuch behält beobachtete Anfragen und Cookies aus beiden Versuchen', () => {
@@ -10,7 +11,7 @@ test('zweiter Ablehnungsversuch behält beobachtete Anfragen und Cookies aus bei
   assert.deepEqual(result.postRequests, ['https://ads.example/a', 'https://ads.example/b']);
   assert.deepEqual(result.postCookies.map(cookie => cookie.name), ['_ga', '_fbp']);
 });
-const { sameDecision, googleConsentSignals } = require('../src/consent-adapters');
+const { sameDecision, googleConsentSignals, evaluateGoogleConsentMode } = require('../src/consent-adapters');
 
 test('CMP-Adapter vergleicht Entscheidungen statt wechselnder Consent-IDs', () => {
   assert.equal(sameDecision({ fingerprint: 'a', adapters: { cookiebot: { marketing: false, statistics: false } } },
@@ -24,7 +25,7 @@ test('CMP-Adapter vergleicht Entscheidungen statt wechselnder Consent-IDs', () =
   const tracker = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://example.de/' },
     initialRequests: ['https://www.google-analytics.com/g/collect?gcs=G100&gcd=11r1r1r1r5'], legalViews: {}, interaction: false })
     .find(check => check.id === 'trackers');
-  assert.equal(tracker.status, 'unknown');
+  assert.equal(tracker.status, 'fail');
   assert.match(tracker.evidence, /ad_storage denied, analytics_storage denied/);
   const gcdOnly = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://example.de/' },
     initialRequests: ['https://www.google-analytics.com/g/collect?gcd=11r1r1r1r5'], legalViews: {}, interaction: false })
@@ -93,6 +94,17 @@ test('Browser-Skripte sind syntaktisch gültig', () => {
   for (const script of Object.values(scripts)) assert.doesNotThrow(() => new Function(script));
 });
 
+test('Data Layer liefert getrennte Consent-Mode-Standard- und Update-Befehle', async () => {
+  const state = await vm.runInNewContext(scripts.consent, { window: { dataLayer: [
+    ['consent', 'default', { ad_storage: 'denied', analytics_storage: 'denied' }],
+    ['consent', 'update', { ad_storage: 'granted', analytics_storage: 'granted' }]
+  ] }, document: { cookie: '' }, localStorage: { length: 0 }, sessionStorage: { length: 0 }, setTimeout });
+  assert.equal(state.googleConsentHistory.defaultSeen, true);
+  assert.equal(state.googleConsentHistory.updateSeen, true);
+  assert.equal(state.googleConsentHistory.defaults.analytics_storage, false);
+  assert.equal(state.googleConsentHistory.updates.analytics_storage, true);
+});
+
 test('geladene CMP ohne sichtbaren Dialog wird nicht als fehlender Banner bewertet', () => {
   const checks = evaluateChecks({ snapshot: { banner: false, cmpHint: true,
     cmpRuntime: { provider: 'Usercentrics', consentRequired: false }, finalUrl: 'https://www.miltenyibiotec.com/AT-en/' },
@@ -101,16 +113,20 @@ test('geladene CMP ohne sichtbaren Dialog wird nicht als fehlender Banner bewert
   assert.equal(banner.status, 'unknown');
   assert.match(banner.evidence, /belegt nicht, dass Besuchende keinen Banner sehen/);
   assert.equal(checks.find(check => check.id === 'trackers').status, 'unknown');
+  const withAnalytics = evaluateChecks({ snapshot: { banner: false, cmpHint: true,
+    finalUrl: 'https://www.miltenyibiotec.com/AT-en/' },
+  initialRequests: ['https://www.google-analytics.com/g/collect?v=2'], legalViews: {}, interaction: false });
+  assert.equal(withAnalytics.find(check => check.id === 'trackers').status, 'fail');
 });
 
-test('Zeitlimit in der interaktiven Prüfung macht Buttons unklar statt fehlerhaft', () => {
+test('Zeitlimit in der interaktiven Prüfung macht abhängige Befunde unklar', () => {
   const button = { rect: { width: 130, height: 42 }, fontSize: 16, opacity: 1 };
   const checks = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' },
     accept: { ...button, text: 'Accept All' }, reject: { ...button, text: 'Deny' }, finalUrl: 'https://www.miltenyibiotec.com/AT-en/' },
   initialRequests: [], legalViews: {}, interaction: true,
   accept: { worked: null, reason: 'Zeitüberschreitung' }, reject: { worked: null, reason: 'Zeitüberschreitung' },
   settingsProbeError: 'Runtime.evaluate: Zeitüberschreitung' });
-  assert.equal(checks.find(check => check.id === 'buttons').status, 'unknown');
+  assert.equal(checks.find(check => check.id === 'consentMode').status, 'unknown');
   assert.match(checks.find(check => check.id === 'granularity').evidence, /Zeitüberschreitung/);
 });
 
@@ -261,7 +277,7 @@ test('neun Kriterien trennen Auffälligkeit und manuelle Nachprüfung', () => {
   assert.equal(checks.length, 9);
   const status = Object.fromEntries(checks.map(c => [c.id, c.status]));
   assert.equal(status.trackers, 'fail');
-  assert.equal(status.buttons, 'pass');
+  assert.equal(status.consentMode, 'unknown');
   assert.equal(status.parity, 'notice');
   assert.match(checks.find(c => c.id === 'parity').evidence, /optisch stärker hervorgehoben/);
   assert.equal(status.legalLinks, 'fail');
@@ -285,16 +301,33 @@ test('Button-Farben allein sind kein Fehler; klar schlechtere Lesbarkeit oder Gr
   assert.match(shorter.evidence, /100 % Breite, 60 % Höhe, 60 % Fläche/);
 });
 
-test('Akzeptieren und Ablehnen mit gleichem gespeichertem Consent-Zustand bleiben unklar', () => {
-  const button = { text: 'Alle akzeptieren', rect: { width: 150, height: 40 }, fontSize: 14, opacity: 1,
-    background: 'rgb(20, 40, 100)' };
-  const checks = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, accept: button,
-    reject: { ...button, text: 'Alle ablehnen' } }, initialRequests: [], legalViews: {}, interaction: true,
-    accept: { worked: true, reason: 'gespeichert', decisionFingerprint: 'same' },
-    reject: { worked: true, reason: 'gespeichert', decisionFingerprint: 'same' } });
-  const result = checks.find(check => check.id === 'buttons');
-  assert.equal(result.status, 'unknown');
-  assert.match(result.evidence, /gleichen gespeicherten Consent-Zustand/);
+test('CMP-Anfragen allein bleiben grün; GA-Collect vor Zustimmung ist rot', () => {
+  const base = { snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://example.de/' }, legalViews: {}, interaction: false };
+  const cmp = evaluateChecks({ ...base, initialRequests: ['https://app.usercentrics.eu/browser-ui/latest/bundle.js'] });
+  assert.equal(cmp.find(check => check.id === 'trackers').status, 'pass');
+  const analytics = evaluateChecks({ ...base, initialRequests: [
+    'https://app.usercentrics.eu/browser-ui/latest/bundle.js',
+    'https://www.google-analytics.com/g/collect?v=2&gcs=G100'
+  ] });
+  assert.equal(analytics.find(check => check.id === 'trackers').status, 'fail');
+});
+
+test('Consent Mode braucht nachweisbaren Standardzustand und Zustimmungs-Update', () => {
+  const before = { googleConsentHistory: { defaultSeen: true, defaults: { ad_storage: false, analytics_storage: false } } };
+  const accepted = { dismissed: true, consentState: { googleConsentHistory: { defaultSeen: true, updateSeen: true,
+    updates: { ad_storage: true, analytics_storage: true } } } };
+  assert.equal(evaluateGoogleConsentMode({ initialState: before, accept: accepted }).status, 'pass');
+  assert.equal(evaluateGoogleConsentMode({ initialState: { googleConsentHistory: { ...before.googleConsentHistory,
+    updateSeen: true, updates: { ad_storage: true, analytics_storage: true } } }, accept: accepted }).status, 'unknown');
+  const requests = ['https://www.google-analytics.com/g/collect?gcs=G100'];
+  assert.equal(evaluateGoogleConsentMode({ initialRequests: requests, acceptedRequests: [
+    'https://www.google-analytics.com/g/collect?gcs=G111'], accept: { dismissed: true } }).status, 'pass');
+  assert.equal(evaluateGoogleConsentMode({ initialRequests: requests, accept: { dismissed: true } }).status, 'unknown');
+  assert.equal(evaluateGoogleConsentMode({ initialRequests: [
+    'https://www.google-analytics.com/g/collect?gcd=11r1r1r1r5'], accept: { dismissed: true } }).status, 'fail');
+  assert.equal(evaluateGoogleConsentMode({ initialRequests: [
+    'https://www.google-analytics.com/g/collect?gcs=G111'] }).status, 'fail');
+  assert.equal(evaluateGoogleConsentMode({ initialRequests: ['https://app.usercentrics.eu/browser-ui/latest/bundle.js'] }).status, 'unknown');
 });
 
 test('Fehlender Widerrufslink nach dem Akzeptieren ist nicht erfüllt', () => {
@@ -316,7 +349,7 @@ test('Footer-Links zählen nicht als Banner-Links; vorhandene CMP-Listen hängen
   assert.equal(checks.find(c => c.id === 'disclosure').status, 'pass');
 });
 
-test('nicht geladenes CMP macht scheinbare Netzwerk- und Zugänglichkeitsbefunde unklar', () => {
+test('nicht geladenes CMP lässt offene Befunde unklar, eindeutige Tracking-Anfrage bleibt rot', () => {
   const checks = evaluateChecks({
     snapshot: { banner: false, cmpHint: true, frameHint: false, finalUrl: 'https://example.org', legalLinks: [
       { kind: 'imprint', clickable: true }, { kind: 'privacy', clickable: true }
@@ -327,7 +360,8 @@ test('nicht geladenes CMP macht scheinbare Netzwerk- und Zugänglichkeitsbefunde
     legalViews: { imprint: { status: 'pass', evidence: 'geladen' }, privacy: { status: 'pass', evidence: 'geladen' } },
     interaction: true
   });
-  assert.ok(checks.every(check => check.status === 'unknown'));
+  assert.equal(checks.find(check => check.id === 'trackers').status, 'fail');
+  assert.ok(checks.filter(check => check.id !== 'trackers').every(check => check.status === 'unknown'));
   assert.match(checks.find(check => check.id === 'withdrawal').evidence, /Cookie Einstellungen/);
   assert.match(checks.find(check => check.id === 'trackers').evidence, /TikTok — Tracking-Anfrage/);
 });

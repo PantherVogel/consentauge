@@ -7,7 +7,7 @@ const net = require('node:net');
 const { spawn } = require('node:child_process');
 const { createAuditPdf, buildOverview } = require('../src/audit-pdf');
 
-const ids = ['trackers', 'banner', 'buttons', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal'];
+const ids = ['trackers', 'banner', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal', 'consentMode'];
 const completeSite = {
   id: '4b49bec0-95c5-49b5-a530-fbb996bfa36b', url: 'https://beispiel.at/startseite', name: 'Beispiel GmbH', status: 'complete',
   result: { status: 'complete', checkedAt: '2026-10-22T10:30:00Z', checks: ids.map((id, index) => ({

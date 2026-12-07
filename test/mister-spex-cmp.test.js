@@ -36,8 +36,6 @@ test('sinngemäße Zustimmung, unterschiedliche Sichtbarkeit und Footer-Widerruf
     try {
       const result = await scanSite(`http://127.0.0.1:${server.address().port}/`, { interaction: true });
       const checks = Object.fromEntries(result.checks.map(check => [check.id, check]));
-      assert.equal(checks.buttons.status, 'pass', checks.buttons.evidence);
-      assert.match(checks.buttons.evidence, /Geht klar.*gespeichert.*Nur Notwendige.*gespeichert/s);
       assert.equal(checks.parity.status, 'fail', checks.parity.evidence);
       assert.match(checks.parity.evidence, /verschmilzt/);
       assert.equal(checks.withdrawal.status, 'pass', checks.withdrawal.evidence);

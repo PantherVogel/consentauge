@@ -13,13 +13,13 @@ const COLORS = {
 const CRITERIA = [
   ['trackers', 'Drittanbieter ohne Zustimmung', 'Werden bekannte Analyse- oder Werbedienste vor der Einwilligung oder nach dem Ablehnen kontaktiert? CMP-Dienste gelten dabei nicht als kritische Drittanbieter.'],
   ['banner', 'Consent-Banner vorhanden', 'Erscheint beim Aufruf der Webseite ein sichtbarer Dialog zur Einwilligung?'],
-  ['buttons', 'Akzeptieren und Ablehnen funktionieren', 'Sind beide Optionen direkt im Banner erreichbar und schließt sich der Banner nach dem jeweiligen Klick?'],
   ['parity', 'Buttons gleichwertig gestaltet', 'Sind Größe, Schrift und optische Hervorhebung von Akzeptieren und Ablehnen vergleichbar?'],
   ['disclosure', 'Listen für Services und Cookies vorhanden', 'Zeigt die CMP Listen für Dienste sowie Cookies oder Cookie-Zwecke? Ihre Vollständigkeit wird nicht bewertet.'],
   ['legalLinks', 'Impressum und Datenschutz im Banner anklickbar', 'Sind die Links zu Impressum und Datenschutz direkt im Banner sichtbar und anklickbar?'],
   ['legalViews', 'Rechtstexte ohne Blockade lesbar', 'Lassen sich Impressum und Datenschutz öffnen und trotz des Banners lesen?'],
   ['granularity', 'Granulare Auswahl ohne Vorauswahl', 'Können optionale Kategorien oder Dienste getrennt gewählt werden, und sind sie vor der Einwilligung nicht bereits aktiviert?'],
-  ['withdrawal', 'Einwilligung einfach widerrufbar', 'Lassen sich die Consent-Einstellungen später über einen dauerhaften Button oder Link wieder öffnen?']
+  ['withdrawal', 'Einwilligung einfach widerrufbar', 'Lassen sich die Consent-Einstellungen später über einen dauerhaften Button oder Link wieder öffnen?'],
+  ['consentMode', 'Google Consent Mode genutzt und aktualisiert', 'Wird ein Google-Consent-Standardzustand gesetzt und nach der Zustimmung aktualisiert? Ohne Google-Messdienste ist das Kriterium nicht beurteilbar.']
 ];
 
 function formatDate(value) {

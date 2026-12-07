@@ -113,9 +113,9 @@ function exportData(res, format) {
     res.writeHead(200, { ...RESPONSE_HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="consentauge-ergebnisse.json"' });
     return res.end(JSON.stringify(sites, null, 2));
   }
-  const ids = ['trackers', 'banner', 'buttons', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal'];
+  const ids = ['trackers', 'banner', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal', 'consentMode'];
   const header = ['URL', 'Unternehmen', 'Branche', 'Unternehmensgröße', 'Umsatz', 'Status', 'Geprüft am', 'Erfüllt (von 9)', ...ids];
-  const rows = sites.map(s => [s.url, s.companyNames?.join(', ') || s.name, s.industry, s.size, s.revenue, s.status, s.result?.checkedAt, s.result?.checks?.filter(c => c.status === 'pass').length || 0, ...ids.map(k => s.result?.checks?.find(c => c.id === k)?.status || '')]);
+  const rows = sites.map(s => [s.url, s.companyNames?.join(', ') || s.name, s.industry, s.size, s.revenue, s.status, s.result?.checkedAt, s.result?.checks?.filter(c => ids.includes(c.id) && c.status === 'pass').length || 0, ...ids.map(k => s.result?.checks?.find(c => c.id === k)?.status || '')]);
   res.writeHead(200, { ...RESPONSE_HEADERS, 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="consentauge-ergebnisse.csv"' });
   res.end('\uFEFF' + [header, ...rows].map(row => row.map(csvCell).join(';')).join('\r\n'));
 }

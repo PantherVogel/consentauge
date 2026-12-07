@@ -6,7 +6,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { randomUUID } = require('node:crypto');
 const { getDomain } = require('tldts');
 const KNOWN_SERVICES = require('./known-services.json').services;
-const { CONSENT_STATE_SCRIPT, sameDecision, googleConsentSignals } = require('./consent-adapters');
+const { CONSENT_STATE_SCRIPT, googleConsentSignals, evaluateGoogleConsentMode } = require('./consent-adapters');
 const { INSPECT_SCRIPT, LEGAL_VISIBILITY_SCRIPT, SETTINGS_SCRIPT, DISCLOSURE_SCRIPT, WITHDRAW_SCRIPT } = require('./page-scripts');
 const { summarizeChecks } = require('./score');
 const { screenshotDir } = require('./store');
@@ -411,8 +411,7 @@ function summarizeRequests(requests, pageUrl, afterReject = false, cookies = [])
     const signal = googleConsentSignals(request ? [request] : [])[0];
     const denied = item.provider === 'Google Analytics' ? signal?.analyticsStorage === 'denied' :
       item.provider === 'Google Ads' && signal?.adStorage === 'denied';
-    add(item.provider, denied ? 'Consent-Mode-Anfrage bei verweigertem Speicherzugriff; Cookiezugriff unklar' : 'Tracking-Anfrage',
-      denied ? 'unknown' : 'fail');
+    add(item.provider, denied ? 'Tracking-Anfrage vor Freigabe (gcs meldet denied; Speicherzugriff nicht belegt)' : 'Tracking-Anfrage', 'fail');
   }
   for (const item of trackingCookies(cookies)) add(item.provider, `Tracking-Cookie ${item.name}`, 'fail');
   for (const item of scripts) add(item.provider, 'Skript geladen; Event nicht belegt', 'fail');
@@ -891,7 +890,7 @@ async function actionTest(cdp, url, key, signal, initialSnapshot = null) {
       recorded ? `„${button.text}“: Banner verschwindet und Consent-Entscheidung ${key === 'reject' ? 'bleibt nach Neuladen gespeichert' : 'wird gespeichert'}.` :
       `„${button.text}“: Banner verschwindet, aber eine gespeicherte Consent-Entscheidung ist nicht nachweisbar.`,
     postRequests: postRequests.slice(), postCookies: [...cookiesAfterClick, ...cookiesAfterReload],
-    bannerSnapshot: before, decisionFingerprint: consentAfter?.fingerprint || null, consentState: consentAfter };
+    bannerSnapshot: before, decisionFingerprint: consentAfter?.fingerprint || null, consentBefore, consentState: consentAfter };
 }
 async function freshDecision(session, url, key, signal) {
   const cdp = await session.createContext();
@@ -913,7 +912,7 @@ function decisionAfterRetry(first, retry) {
   return { ...combined, worked: null, reason: `Erster Versuch: ${first.reason} Zweiter Versuch: ${retry.reason}` };
 }
 
-function evaluateChecks({ snapshot, initialRequests, initialCookies = [], rejectedRequests = [], rejectedCookies = [], settings, settingsOpenedVia, settingsProbeError, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction }) {
+function evaluateChecks({ snapshot, initialRequests, initialCookies = [], acceptedRequests = [], initialConsentState, rejectedRequests = [], rejectedCookies = [], settings, settingsOpenedVia, settingsProbeError, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction }) {
   const initial = summarizeRequests(initialRequests, snapshot.finalUrl, false, initialCookies);
   const afterReject = summarizeRequests(rejectedRequests, snapshot.finalUrl, true, rejectedCookies);
   const cmpUnobserved = !snapshot.banner && (snapshot.cmpHint || snapshot.frameHint || snapshot.scrollInteractionFailed);
@@ -934,24 +933,10 @@ function evaluateChecks({ snapshot, initialRequests, initialCookies = [], reject
     .filter((line, index, list) => list.indexOf(line) === index).slice(0, 8).join('\n');
   const trackingEvidence = [describe(initial, 'Vor Zustimmung'), describe(afterReject, 'Nach Ablehnen'), consentEvidence].filter(Boolean).join('\n') ||
     'Keine bekannten Tracking-Anfragen im Beobachtungsfenster erkannt.';
-  const trackingStatus = cmpUnobserved ? 'unknown' : initial.failed || afterReject.failed ? 'fail' : initial.unknown || afterReject.unknown ? 'unknown' : initial.noticed || afterReject.noticed ? 'notice' : 'pass';
+  const trackingStatus = initial.failed || afterReject.failed ? 'fail' : cmpUnobserved ? 'unknown' : initial.unknown || afterReject.unknown ? 'unknown' : initial.noticed || afterReject.noticed ? 'notice' : 'pass';
   checks.push(check('trackers', 'Drittanbieter ohne Zustimmung', trackingStatus,
-    cmpUnobserved ? `${snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit' : 'CMP im Test-Browser nicht sichtbar'}; ${trackingEvidence} Verhalten mit sichtbarem Banner manuell prüfen.` : trackingEvidence));
+    cmpUnobserved && trackingStatus !== 'fail' ? `${snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit' : 'CMP im Test-Browser nicht sichtbar'}; ${trackingEvidence} Verhalten mit sichtbarem Banner manuell prüfen.` : trackingEvidence));
   checks.push(check('banner', 'Consent-Banner vorhanden', snapshot.banner ? 'pass' : cmpUnobserved ? 'unknown' : 'fail', snapshot.banner ? `Sichtbares Banner${snapshot.triggeredByScroll ? ' nach Scrollen' : ''}${snapshot.triggeredBySettings ? ` nach Klick auf „${snapshot.triggeredBySettings}“; automatische Erstansicht nicht nachgewiesen` : ''}: ${snapshot.element.tag.toLowerCase()}${snapshot.element.id ? `#${snapshot.element.id}` : ''}.` : snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit; ein später erscheinendes Banner konnte nicht beurteilt werden.' : snapshot.cmpRuntime ? `${snapshot.cmpRuntime.provider} ist geladen, aber ihre Oberfläche erschien in dieser automatisierten Sitzung auch nach Wartezeit und Scrollen nicht. Das belegt nicht, dass Besuchende keinen Banner sehen; im normalen Browser prüfen.` : cmpUnobserved ? 'CMP-Code erkannt, aber kein sichtbares Banner im Test-Browser; manuell prüfen.' : 'Kein sichtbares Consent-Banner erkannt.'));
-  let buttonsStatus = 'unknown', buttonsEvidence = 'Interaktive Prüfung deaktiviert.';
-  if (!snapshot.banner || !snapshot.accept || !snapshot.reject) {
-    buttonsStatus = cmpUnobserved ? 'unknown' : 'fail';
-    buttonsEvidence = cmpUnobserved ? 'CMP-Banner im Test-Browser nicht sichtbar; Schaltflächen nicht prüfbar.' : `Erste Ebene: Annahme-Button ${snapshot.accept ? `„${snapshot.accept.text}“ vorhanden` : 'fehlt'}, Ablehnen ${snapshot.reject ? `„${snapshot.reject.text}“ vorhanden` : 'fehlt'}.`;
-  } else if (interaction) {
-    const identical = accept?.worked === true && reject?.worked === true &&
-      sameDecision(accept.consentState || { fingerprint: accept.decisionFingerprint },
-        reject.consentState || { fingerprint: reject.decisionFingerprint });
-    buttonsStatus = identical || accept?.worked === null || reject?.worked === null ? 'unknown' :
-      accept?.worked === true && reject?.worked === true ? 'pass' : 'fail';
-    buttonsEvidence = `Akzeptieren: ${accept?.reason || 'nicht geprüft'} Ablehnen: ${reject?.reason || 'nicht geprüft'}` +
-      (identical ? ' Beide Klicks führten zum gleichen gespeicherten Consent-Zustand; Wirkung der Entscheidungen nicht eindeutig getrennt.' : '');
-  }
-  checks.push(check('buttons', 'Akzeptieren und Ablehnen funktionieren', buttonsStatus, buttonsEvidence));
   let parity = 'unknown', parityEvidence = 'Beide Schaltflächen müssen sichtbar sein.';
   if (snapshot.accept && snapshot.reject) {
     const result = buttonParity(snapshot.accept, snapshot.reject);
@@ -977,6 +962,8 @@ function evaluateChecks({ snapshot, initialRequests, initialCookies = [], reject
   const withdrawStatus = !interaction || !snapshot.banner ? 'unknown' : withdrawal?.worked ? 'pass' :
     withdrawal?.worked === false ? 'fail' : 'unknown';
   checks.push(check('withdrawal', 'Einwilligung einfach widerrufbar', withdrawStatus, withdrawal?.evidence || (withdrawalLink ? `Link „${withdrawalLink.text}“ ${withdrawalLink.clickable ? 'im Test-Browser anklickbar' : 'vorhanden, aber nicht frei anklickbar'}; Öffnung nach Zustimmung nicht geprüft.` : interaction ? 'Kein Einstellungslink nach Zustimmung verifiziert.' : 'Interaktive Prüfung deaktiviert.')));
+  const consentMode = evaluateGoogleConsentMode({ initialState: initialConsentState, accept, initialRequests, acceptedRequests });
+  checks.push(check('consentMode', 'Google Consent Mode genutzt und aktualisiert', consentMode.status, consentMode.evidence));
   return checks;
 }
 
@@ -1036,6 +1023,9 @@ async function scanSite(url, { interaction = true, signal } = {}) {
     const challenge = challengeReason(snapshot, documentStatus);
     if (challenge) return { url, finalUrl: snapshot.finalUrl, title: snapshot.pageTitle, checkedAt: new Date().toISOString(), checks: [], screenshot, bannerText: '', status: 'blocked', error: challenge };
     initialCookies = await readCookies(cdp);
+    let initialConsentState = null;
+    try { initialConsentState = await evaluate(cdp, CONSENT_STATE_SCRIPT); }
+    catch (error) { noteScanException(cdp, 'Consent Mode vor Entscheidung lesen', error); }
     let withdrawalLink = null;
     try { withdrawalLink = await evaluate(cdp, WITHDRAW_SCRIPT); }
     catch (error) { if (signal?.aborted) throw error; noteScanException(cdp, 'Widerrufslink finden', error); }
@@ -1179,7 +1169,7 @@ async function scanSite(url, { interaction = true, signal } = {}) {
       } catch (error) { noteScanException(cdp, `Rechtstext ${kind} prüfen`, error); legalViews[kind] = { status: 'unknown', evidence: `Seite konnte nicht geprüft werden: ${error.message}.` }; }
     }
     const rejectedRequests = reject?.postRequests || [];
-    const checks = evaluateChecks({ snapshot, initialRequests, initialCookies, rejectedRequests, rejectedCookies: reject?.postCookies || [], settings, settingsOpenedVia, settingsProbeError, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction });
+    const checks = evaluateChecks({ snapshot, initialRequests, initialCookies, acceptedRequests, initialConsentState, rejectedRequests, rejectedCookies: reject?.postCookies || [], settings, settingsOpenedVia, settingsProbeError, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction });
     const summary = summarizeChecks(checks);
     return { url, finalUrl: snapshot.finalUrl, title: snapshot.pageTitle, checkedAt: new Date().toISOString(), checks,
       screenshot, bannerText: snapshot.bannerText || '', buttons: snapshot.buttons || [],

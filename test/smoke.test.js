@@ -33,7 +33,6 @@ test('Usercentrics-Dialog: Accept All, Deny und Privacy settings im Footer',
       const checks = Object.fromEntries(result.checks.map(check => [check.id, check]));
       assert.equal(checks.banner.status, 'pass');
       assert.match(checks.banner.evidence, /Privacy settings/);
-      assert.equal(checks.buttons.status, 'pass', checks.buttons.evidence);
       assert.equal(checks.withdrawal.status, 'pass', checks.withdrawal.evidence);
       assert.match(checks.withdrawal.evidence, /Privacy settings/);
     } finally { await new Promise(resolve => server.close(resolve)); }
@@ -60,7 +59,6 @@ test('lokaler Browser-Scan prüft Interaktion und Rechtstexte', { skip: !browser
     const status = Object.fromEntries(result.checks.map(c => [c.id, c.status]));
     assert.equal(result.checks.length, 9);
     assert.equal(status.banner, 'pass');
-    assert.equal(status.buttons, 'pass');
     assert.equal(status.disclosure, 'pass');
     assert.equal(status.legalLinks, 'pass');
     assert.equal(status.legalViews, 'pass');
@@ -144,7 +142,6 @@ test('Settings zeigt Kategorien und Services; Manage Cookies öffnet CMP trotz s
   try {
     const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
     const checks = Object.fromEntries(result.checks.map(check => [check.id, check]));
-    assert.equal(checks.buttons.status, 'pass', checks.buttons.evidence);
     assert.equal(checks.disclosure.status, 'pass', checks.disclosure.evidence);
     assert.equal(checks.granularity.status, 'pass', checks.granularity.evidence);
     assert.equal(checks.withdrawal.status, 'pass', checks.withdrawal.evidence);
@@ -183,7 +180,6 @@ test('Banner erscheint erst nach Scrollen und der vollständige Dialog wird gepr
     const checks = Object.fromEntries(result.checks.map(check => [check.id, check]));
     assert.equal(checks.banner.status, 'pass');
     assert.match(checks.banner.evidence, /nach Scrollen/);
-    assert.equal(checks.buttons.status, 'pass');
     assert.equal(checks.parity.status, 'pass');
     assert.equal(checks.legalLinks.status, 'pass');
     assert.match(result.bannerText, /Datenschutz-Präferenz/);
@@ -256,8 +252,6 @@ test('Usercentrics-Kategorien und Services in getrennten Registerkarten werden e
     const disclosure = result.checks.find(check => check.id === 'disclosure');
     assert.equal(disclosure.status, 'pass', disclosure.evidence);
     assert.match(disclosure.evidence, /Cookie-Kategorien mit 2 Einträgen.*Services mit 2 Einträgen/);
-    const buttons = result.checks.find(check => check.id === 'buttons');
-    assert.equal(buttons.status, 'pass', buttons.evidence);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 
@@ -276,7 +270,6 @@ root.querySelector('#settings').onclick=()=>root.querySelector('.details').class
     const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
     const status = Object.fromEntries(result.checks.map(c => [c.id, c.status]));
     assert.equal(status.banner, 'pass');
-    assert.equal(status.buttons, 'pass');
     assert.equal(status.legalLinks, 'pass');
     assert.equal(status.legalViews, 'pass');
     assert.equal(status.granularity, 'pass');
@@ -297,7 +290,6 @@ test('zweiter Layer mit versteckten Checkboxen und Sticky-Widerruf', { skip: !br
     const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
     const status = Object.fromEntries(result.checks.map(c => [c.id, c.status]));
     if (process.env.CMP_DEBUG) console.log(JSON.stringify(result.checks, null, 2));
-    assert.equal(status.buttons, 'pass');
     assert.equal(status.granularity, 'pass');
     assert.equal(status.withdrawal, 'pass');
     assert.match(result.checks.find(c => c.id === 'granularity').evidence, /3 Kategorie-Schalter/);
@@ -410,7 +402,6 @@ test('Cookiebot-Details, Rechtstext-Overlay und Sticky-Widerruf werden gemeinsam
   try {
     const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
     const checks = Object.fromEntries(result.checks.map(check => [check.id, check]));
-    assert.equal(checks.buttons.status, 'pass');
     assert.equal(checks.disclosure.status, 'pass');
     assert.match(checks.disclosure.evidence, /Cookie-Kategorien.*Services/);
     assert.equal(checks.legalViews.status, 'fail');

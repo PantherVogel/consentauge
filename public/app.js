@@ -43,7 +43,7 @@ function siteStatus(site) {
   return site.status || 'pending';
 }
 function statusLabel(status) { return { pending: 'Ausstehend', complete: 'Geprüft', error: 'Fehler', scanning: 'Läuft …', excluded: 'Ausgeschlossen' }[status] || status; }
-const CRITERIA = ['trackers', 'banner', 'buttons', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal'];
+const CRITERIA = ['trackers', 'banner', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal', 'consentMode'];
 function resultCells(site) {
   return CRITERIA.map(id => {
     const check = site.result?.checks?.find(c => c.id === id);
@@ -323,12 +323,15 @@ function renderAiFinding(check, review) {
 function renderDetail(site) {
   $('#detailTitle').textContent = site.name || host(site.url);
   const result = site.result;
-  const checks = result?.checks || [];
+  const checks = result?.checks?.length ? CRITERIA.map(id => result.checks.find(check => check.id === id) || {
+    id, label: id === 'consentMode' ? 'Google Consent Mode genutzt und aktualisiert' : id,
+    status: 'unknown', evidence: 'Dieses Kriterium wurde mit der früheren Scan-Version noch nicht geprüft. Bitte erneut scannen.'
+  }) : [];
   const passed = checks.filter(c => c.status === 'pass').length;
   const failed = checks.filter(c => c.status === 'fail').length;
   const notices = checks.filter(c => c.status === 'notice').length;
   const unknown = checks.filter(c => c.status === 'unknown').length;
-  const overall = result?.overallStatus || (failed ? 'red' : unknown ? 'gray' : notices ? 'yellow' : 'green');
+  const overall = failed ? 'red' : unknown ? 'gray' : notices ? 'yellow' : 'green';
   $('#detailBody').innerHTML = `<a class="detail-url" href="${esc(site.url)}" target="_blank" rel="noopener noreferrer">${esc(site.url)} ↗</a>
     ${(site.companyNames || []).length ? `<div class="company-link-list"><span>ZUGEORDNETE UNTERNEHMEN</span><strong>${esc(site.companyNames.join(' · '))}</strong></div>` : ''}
     <div class="detail-meta"><div><span>BRANCHE</span><strong>${esc(site.industry || 'Unbekannt')}</strong></div><div><span>MITARBEITER</span><strong>${esc(site.size || 'Unbekannt')}</strong></div><div><span>UMSATZ</span><strong>${esc(site.revenue || 'Unbekannt')}</strong></div><div><span>QUELLE</span><strong>${esc(site.source || 'Import')}</strong></div></div>
