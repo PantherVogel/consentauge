@@ -422,3 +422,36 @@ test('CMP-Verbindungen bleiben informative Dienste; Werbeanfrage nach Ablehnen i
   assert.match(afterReject.evidence, /Google Ad Manager — Werbeanfrage nach Ablehnung/);
   assert.doesNotMatch(afterReject.evidence, /https?:\/\//);
 });
+
+test('fehlende Ablehnen-Option auf erster Ebene ist bei den Buttons rot', () => {
+  const button = { text: 'Alle akzeptieren', rect: { width: 130, height: 42 }, fontSize: 16, opacity: 1 };
+  const parity = snapshot => evaluateChecks({ snapshot: { element: { tag: 'DIV' }, finalUrl: 'https://www.example.de/', ...snapshot },
+    initialRequests: [], legalViews: {}, interaction: false }).find(check => check.id === 'parity');
+  const missing = parity({ banner: true, accept: button, reject: null });
+  assert.equal(missing.status, 'fail');
+  assert.match(missing.evidence, /„Alle akzeptieren“ vorhanden, aber keine gleichwertige Ablehnen-Option/);
+  assert.equal(parity({ banner: false, cmpHint: true, accept: null, reject: null }).status, 'unknown');
+  assert.equal(parity({ banner: true, accept: null, reject: null }).status, 'unknown');
+});
+
+test('weitere deutsche Ablehnen-Beschriftungen werden erkannt', () => {
+  const source = scripts.inspect.match(/const reject = largest\(buttonData\.filter\(b => \/(.+?)\/i\.test\(b\.text\)/)?.[1];
+  assert.ok(source, 'Ablehnen-Muster im Inspect-Skript nicht gefunden');
+  const rejectPattern = new RegExp(source, 'i');
+  for (const label of ['Verweigern', 'Alle verweigern', 'Nicht zustimmen', 'Nicht einverstanden', 'Nur technisch notwendige', 'Weiter ohne Einwilligung']) {
+    assert.ok(rejectPattern.test(label), label);
+  }
+});
+
+test('Consent Mode ist grün, wenn nach getesteter Zustimmung keine Google-Messdienste laden', () => {
+  const consentMode = accept => evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.example.de/' },
+    initialRequests: ['https://fonts.googleapis.com/css2?family=Roboto'], acceptedRequests: ['https://www.example.de/app.js'],
+    legalViews: {}, interaction: true, accept }).find(check => check.id === 'consentMode');
+  const tested = consentMode({ worked: true, dismissed: true, reason: 'ok' });
+  assert.equal(tested.status, 'pass');
+  assert.match(tested.evidence, /nicht erforderlich/);
+  assert.equal(consentMode({ worked: null, reason: 'Zeitüberschreitung' }).status, 'unknown');
+  // Usercentrics sendet nach der Zustimmung ein Update mit lauter false, obwohl keine Google-Tags eingebunden sind (emilfreydigital.ch).
+  assert.equal(consentMode({ worked: true, dismissed: true, reason: 'ok', consentState: { googleConsentHistory: {
+    defaultSeen: false, updateSeen: true, updates: { ad_storage: false, analytics_storage: false } } } }).status, 'pass');
+});

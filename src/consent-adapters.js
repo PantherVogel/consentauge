@@ -158,7 +158,11 @@ function evaluateGoogleConsentMode({ initialState, accept, initialRequests = [],
     try { const url = new URL(request); return /(^|\.)(google-analytics\.com|analytics\.google\.com|googleadservices\.com|doubleclick\.net)$/.test(url.hostname) ||
       /(^|\.)(googletagmanager\.com)$/.test(url.hostname) && /\/gtag\/js/.test(url.pathname); } catch { return false; }
   });
-  if (!googleMeasurement) return { status: 'unknown', evidence: 'Keine Google-Messdienste beobachtet; ein Einsatz des Google Consent Mode ist hier nicht erforderlich oder nicht prüfbar.' };
+  // Manche CMPs (z. B. Usercentrics) senden ein Consent-Update auch ohne Google-Dienste; erst ein Standardzustand deutet auf eingebundene Google-Tags.
+  const defaultSeen = [initial, before, after].some(history => history?.defaultSeen);
+  if (!googleMeasurement && !defaultSeen && accept?.dismissed) return { status: 'pass', evidence: 'Keine Google-Messdienste vor oder nach der Zustimmung beobachtet; Google Consent Mode ist hier nicht erforderlich.' };
+  if (!googleMeasurement && accept?.dismissed) return { status: 'unknown', evidence: 'Ein Consent-Mode-Standardzustand ist gesetzt, aber vor und nach der Zustimmung wurden keine Google-Messdienste beobachtet.' };
+  if (!googleMeasurement) return { status: 'unknown', evidence: 'Keine Google-Messdienste vor der Entscheidung beobachtet; ob sie nach einer Zustimmung geladen werden, wurde nicht getestet.' };
   if (!accept?.dismissed) return { status: 'unknown', evidence: 'Google-Messdienste beobachtet; eine Zustimmung und anschließende Aktualisierung konnten nicht zuverlässig getestet werden.' };
   if (!before?.defaultSeen && !after?.defaultSeen && !beforeSignals.length && !afterSignals.length) return {
     status: 'fail', evidence: 'Google-Messdienste beobachtet, aber weder ein Consent-Mode-Standardzustand noch ein verwertbares gcs-Signal gefunden.' };

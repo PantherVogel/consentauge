@@ -19,7 +19,7 @@ const CRITERIA = [
   ['legalViews', 'Rechtstexte ohne Blockade lesbar', 'Lassen sich Impressum und Datenschutz öffnen und trotz des Banners lesen?'],
   ['granularity', 'Granulare Auswahl ohne Vorauswahl', 'Können optionale Kategorien oder Dienste getrennt gewählt werden, und sind sie vor der Einwilligung nicht bereits aktiviert?'],
   ['withdrawal', 'Einwilligung einfach widerrufbar', 'Lassen sich die Consent-Einstellungen später über einen dauerhaften Button oder Link wieder öffnen?'],
-  ['consentMode', 'Google Consent Mode genutzt und aktualisiert', 'Wird ein Google-Consent-Standardzustand gesetzt und nach der Zustimmung aktualisiert? Ohne Google-Messdienste ist das Kriterium nicht beurteilbar.']
+  ['consentMode', 'Google Consent Mode genutzt und aktualisiert', 'Wird ein Google-Consent-Standardzustand gesetzt und nach der Zustimmung aktualisiert? Ohne Google-Messdienste ist der Consent Mode nicht erforderlich.']
 ];
 
 function formatDate(value) {

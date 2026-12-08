@@ -938,7 +938,11 @@ function evaluateChecks({ snapshot, initialRequests, initialCookies = [], accept
     cmpUnobserved && trackingStatus !== 'fail' ? `${snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit' : 'CMP im Test-Browser nicht sichtbar'}; ${trackingEvidence} Verhalten mit sichtbarem Banner manuell prüfen.` : trackingEvidence));
   checks.push(check('banner', 'Consent-Banner vorhanden', snapshot.banner ? 'pass' : cmpUnobserved ? 'unknown' : 'fail', snapshot.banner ? `Sichtbares Banner${snapshot.triggeredByScroll ? ' nach Scrollen' : ''}${snapshot.triggeredBySettings ? ` nach Klick auf „${snapshot.triggeredBySettings}“; automatische Erstansicht nicht nachgewiesen` : ''}: ${snapshot.element.tag.toLowerCase()}${snapshot.element.id ? `#${snapshot.element.id}` : ''}.` : snapshot.scrollInteractionFailed ? 'Scrollprüfung überschritt das Zeitlimit; ein später erscheinendes Banner konnte nicht beurteilt werden.' : snapshot.cmpRuntime ? `${snapshot.cmpRuntime.provider} ist geladen, aber ihre Oberfläche erschien in dieser automatisierten Sitzung auch nach Wartezeit und Scrollen nicht. Das belegt nicht, dass Besuchende keinen Banner sehen; im normalen Browser prüfen.` : cmpUnobserved ? 'CMP-Code erkannt, aber kein sichtbares Banner im Test-Browser; manuell prüfen.' : 'Kein sichtbares Consent-Banner erkannt.'));
   let parity = 'unknown', parityEvidence = 'Beide Schaltflächen müssen sichtbar sein.';
-  if (snapshot.accept && snapshot.reject) {
+  if (snapshot.banner && snapshot.accept && !snapshot.reject) {
+    // Ablehnen muss auf derselben Ebene wie Akzeptieren angeboten werden; ein fehlender Button ist die stärkste Ungleichbehandlung.
+    parity = 'fail';
+    parityEvidence = `Erste Ebene: „${snapshot.accept.text}“ vorhanden, aber keine gleichwertige Ablehnen-Option erkannt. Ablehnen ist erst über weitere Schritte oder gar nicht möglich.`;
+  } else if (snapshot.accept && snapshot.reject) {
     const result = buttonParity(snapshot.accept, snapshot.reject);
     parity = result.status;
     parityEvidence = result.evidence;
