@@ -2,9 +2,9 @@
 const DOM_PRELUDE = require('./prelude');
 module.exports = `(() => {
   ${DOM_PRELUDE}
-  const pattern = /cookie.{0,25}(einstellung|settings|preferences|auswahl)|manage\\s+(?:your\\s+|my\\s+)?cookies?|consent.{0,25}(settings|widerruf)|privacy.{0,20}(settings|preferences)|einwilligung.{0,25}(widerrufen|ändern|einstellung)|datenschutz.{0,15}einstellung/i;
+  const pattern = /cookie.{0,25}(einstellung|settings|preferences|auswahl)|manage\\s+(?:your\\s+|my\\s+)?cookies?|consent.{0,25}(settings|widerruf)|privacy.{0,20}(settings|preferences)|einwilligung.{0,25}(widerrufen|ändern|einstellung)|datenschutz.{0,15}einstellung|privatsph(?:ä|ae)re.{0,15}einstellung/i;
   const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 8 && r.height > 8 && s.display !== 'none' && s.visibility !== 'hidden' && !el.closest('[inert],[aria-hidden="true"]'); };
-  const candidates = all(document).filter(el => el.matches('a,button,[role="button"],.ot-sdk-show-settings')).map(el => ({ el, text: (el.getAttribute('aria-label') || el.textContent || el.title || '').trim().replace(/\\s+/g, ' ').slice(0, 140) })).filter(x => pattern.test(x.text) || x.el.matches('a[href*="CCM.openWidget" i],.ot-sdk-show-settings') ||
+  const candidates = all(document).filter(el => el.matches('a,button,[role="button"],.ot-sdk-show-settings')).map(el => ({ el, text: (el.getAttribute('aria-label') || el.textContent || el.title || '').trim().replace(/\\s+/g, ' ').slice(0, 140) })).filter(x => pattern.test(x.text) || x.el.matches('a[href*="CCM.openWidget" i],.ot-sdk-show-settings,#uc-privacy-button,[data-testid="uc-privacy-button"]') ||
     /^cookies?$/i.test(x.text) && !!x.el.closest('footer,[role="contentinfo"],#footer,.footer')).filter(x => visible(x.el))
     .sort((a, b) => Number(!!b.el.closest('footer,[role="contentinfo"],#footer,.footer')) - Number(!!a.el.closest('footer,[role="contentinfo"],#footer,.footer'))).slice(0, 30);
   if (!candidates.length) return null;

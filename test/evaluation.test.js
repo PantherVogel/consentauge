@@ -224,14 +224,17 @@ test('bekannte Marketing-Skripte werden als Skriptabrufe und nicht als Tracking-
   assert.match(tracker.evidence, /Event nicht belegt/);
 });
 
-test('Google Fonts ergibt einen Hinweis; unbekannte externe Hosts bleiben unklar', () => {
+test('Google Fonts vor Einwilligung ist auffällig; CDNs ergeben einen Hinweis; unbekannte Hosts bleiben unklar', () => {
   const requests = ['https://www.example.de/', 'https://cdn.example.de/app.js', 'https://fonts.googleapis.com/css2?family=Roboto'];
   assert.deepEqual(thirdPartyHosts(requests, 'https://www.example.de/'), ['fonts.googleapis.com']);
   const checks = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.example.de/' },
     initialRequests: requests, legalViews: {}, interaction: false });
   const tracker = checks.find(item => item.id === 'trackers');
-  assert.equal(tracker.status, 'notice');
-  assert.match(tracker.evidence, /Google Fonts — Schriftdateien geladen/);
+  assert.equal(tracker.status, 'fail');
+  assert.match(tracker.evidence, /Google Fonts — Schriften vor Einwilligung von Google geladen/);
+  const cdn = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.example.de/' },
+    initialRequests: ['https://cdn.jsdelivr.net/npm/x.js'], legalViews: {}, interaction: false }).find(item => item.id === 'trackers');
+  assert.equal(cdn.status, 'notice');
   const unknown = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.example.de/' },
     initialRequests: ['https://unknown.example.net/script.js'], legalViews: {}, interaction: false }).find(item => item.id === 'trackers');
   assert.equal(unknown.status, 'unknown');

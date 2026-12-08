@@ -75,6 +75,24 @@ module.exports = `(() => {
     return { serviceCount, cookieCount, serviceKind: 'Services', cookieKind: 'Cookie-Kategorien', panelFound: true,
       target: rect ? { text: (target.innerText || '').trim().slice(0, 80), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } } : null };
   }
+  // Usercentrics v3 (aside#usercentrics-cmp-ui): Registerkarten mit #categoriesPanel/#servicesPanel und je einem Schalter pro Eintrag.
+  const ucPanelTab = controls => nodes.find(el => el.matches('[role="tab"]') && el.getAttribute('aria-controls') === controls && visible(el));
+  if (ucPanelTab('categoriesPanel') && ucPanelTab('servicesPanel')) {
+    const entries = (panelId, prefix) => {
+      const panel = nodes.find(el => el.id === panelId && visible(el));
+      if (!panel) return 0;
+      return new Set(all(panel).filter(el => el.matches('[role="switch"],input[type="checkbox"]') && (el.id || '').startsWith(prefix))
+        .map(el => el.id)).size;
+    };
+    const cookieCount = entries('categoriesPanel', 'uc-category-');
+    const serviceCount = entries('servicesPanel', 'uc-service-');
+    const unselected = controls => { const tab = ucPanelTab(controls); return tab && tab.getAttribute('aria-selected') !== 'true' ? tab : null; };
+    const target = !serviceCount ? unselected('servicesPanel') : !cookieCount ? unselected('categoriesPanel') : null;
+    target?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const rect = target?.getBoundingClientRect();
+    return { serviceCount, cookieCount, serviceKind: 'Services', cookieKind: 'Cookie-Kategorien', panelFound: true,
+      target: rect ? { text: (target.innerText || '').trim().slice(0, 80), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } } : null };
+  }
   const usercentricsTabs = nodes.find(el => el.id === 'uc-tabs-header' && visible(el));
   if (usercentricsTabs) {
     const categoryTab = nodes.find(el => el.id === 'categories-tab-button' && visible(el));

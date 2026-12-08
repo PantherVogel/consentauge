@@ -723,7 +723,7 @@ async function clickVisibleControl(cdp, button) {
   return await evaluate(cdp, `(() => {
     let hit = document.elementFromPoint(${x}, ${y});
     while ((hit?.shadowRoot || hit?.__consentaugeShadowRoot)?.elementFromPoint(${x}, ${y})) hit = (hit.shadowRoot || hit.__consentaugeShadowRoot).elementFromPoint(${x}, ${y});
-    const control = hit?.closest('button,a,input,[role="button"]');
+    const control = hit?.closest('button,a,input,[role="button"],[role="tab"]');
     const actual = (control?.innerText || control?.value || control?.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').toLowerCase();
     if (!control || actual !== ${expected}) return false;
     control.click(); return true;
@@ -1083,6 +1083,14 @@ async function scanSite(url, { interaction = true, signal } = {}) {
             currentSettings = await evaluate(cdp, SETTINGS_SCRIPT);
             currentDisclosure = await evaluate(cdp, DISCLOSURE_SCRIPT);
             if (currentSettings?.categoryCount || currentSettings?.serviceCount || currentDisclosure?.target) break;
+          }
+          // CMP-Layer werden oft animiert eingeblendet; erst klicken, wenn das Ziel nicht mehr wandert.
+          for (let attempt = 0; attempt < 5 && currentDisclosure?.target?.rect; attempt++) {
+            await delay(300, undefined, { signal });
+            const settled = await evaluate(cdp, DISCLOSURE_SCRIPT);
+            const before = currentDisclosure.target.rect, after = settled?.target?.rect;
+            currentDisclosure = settled || currentDisclosure;
+            if (!after || Math.abs(before.x - after.x) < 2 && Math.abs(before.y - after.y) < 2) break;
           }
         };
         await probeSettings();
