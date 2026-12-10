@@ -57,7 +57,7 @@ test('lokaler Browser-Scan prüft Interaktion und Rechtstexte', { skip: !browser
     const result = await scanSite(`http://127.0.0.1:${server.address().port}`, { interaction: true });
     if (process.env.CMP_DEBUG) console.log(JSON.stringify(result.checks, null, 2));
     const status = Object.fromEntries(result.checks.map(c => [c.id, c.status]));
-    assert.equal(result.checks.length, 9);
+    assert.equal(result.checks.length, 8);
     assert.equal(status.banner, 'pass');
     assert.equal(status.disclosure, 'pass');
     assert.equal(status.legalLinks, 'pass');

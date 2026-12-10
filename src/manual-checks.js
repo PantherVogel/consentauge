@@ -1,10 +1,11 @@
-const CHECK_IDS = new Set(['trackers', 'banner', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal', 'consentMode']);
+const CHECK_IDS = new Set(['trackers', 'banner', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal']);
 const STATUSES = new Set(['pass', 'fail', 'notice', 'unknown']);
 const { updateScore } = require('./score');
 
 function applyManualChecks(site, result) {
   if (result?.status !== 'complete' || !Array.isArray(result.checks)) return result;
   for (const check of result.checks) {
+    if (!CHECK_IDS.has(check.id)) continue;
     const manual = site.manualChecks?.[check.id];
     if (!manual || !STATUSES.has(manual.status)) continue;
     if (!check.manual) {

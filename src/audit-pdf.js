@@ -1,5 +1,5 @@
 const PDFDocument = require('pdfkit');
-const { summarizeChecks } = require('./score');
+const { summarizeChecks, ratedChecks } = require('./score');
 
 const PAGE = { width: 595.28, height: 841.89, left: 42, right: 42, bottom: 764 };
 const WIDTH = PAGE.width - PAGE.left - PAGE.right;
@@ -18,8 +18,7 @@ const CRITERIA = [
   ['legalLinks', 'Impressum und Datenschutz im Banner anklickbar', 'Sind die Links zu Impressum und Datenschutz direkt im Banner sichtbar und anklickbar?'],
   ['legalViews', 'Rechtstexte ohne Blockade lesbar', 'Lassen sich Impressum und Datenschutz öffnen und trotz des Banners lesen?'],
   ['granularity', 'Granulare Auswahl ohne Vorauswahl', 'Können optionale Kategorien oder Dienste getrennt gewählt werden, und sind sie vor der Einwilligung nicht bereits aktiviert?'],
-  ['withdrawal', 'Einwilligung einfach widerrufbar', 'Lassen sich die Consent-Einstellungen später über einen dauerhaften Button oder Link wieder öffnen?'],
-  ['consentMode', 'Google Consent Mode genutzt und aktualisiert', 'Wird ein Google-Consent-Standardzustand gesetzt und nach der Zustimmung aktualisiert? Ohne Google-Messdienste ist der Consent Mode nicht erforderlich.']
+  ['withdrawal', 'Einwilligung einfach widerrufbar', 'Lassen sich die Consent-Einstellungen später über einen dauerhaften Button oder Link wieder öffnen?']
 ];
 
 function formatDate(value) {
@@ -80,7 +79,7 @@ function buildOverview(checks) {
     status: 'notice', badge: 'HINWEISE', headline: 'Keine roten Befunde, aber Hinweise vorhanden.',
     body: `${briefList(selected('notice'))}. Die Details stehen bei den Prüfkriterien.`
   };
-  return { status: 'pass', badge: 'UNAUFFÄLLIG', headline: 'Alle neun Kriterien sind technisch erfüllt.',
+  return { status: 'pass', badge: 'UNAUFFÄLLIG', headline: 'Alle acht Kriterien sind technisch erfüllt.',
     body: 'Im beobachteten Scan gab es keine auffälligen oder ungeklärten Kriterien.' };
 }
 
@@ -118,7 +117,7 @@ function drawSummary(doc, site, checks) {
     .text(overview.headline, PAGE.left + 13, overviewY + 33, { width: WIDTH - 28, height: 15, ellipsis: true });
   doc.font('Helvetica').fontSize(8.5).fillColor(COLORS.muted)
     .text(overview.body, PAGE.left + 13, overviewY + 52, { width: WIDTH - 28, height: 25, ellipsis: true, lineGap: 1 });
-  doc.font('Helvetica-Bold').fontSize(11).fillColor(COLORS.ink).text('Die neun Prüfkriterien', PAGE.left, 337);
+  doc.font('Helvetica-Bold').fontSize(11).fillColor(COLORS.ink).text('Die acht Prüfkriterien', PAGE.left, 337);
   doc.font('Helvetica').fontSize(8.2).fillColor(COLORS.muted)
     .text('Befund und Beobachtung aus dem letzten Scan', 316, 339, { width: 237, align: 'right' });
   doc.moveTo(PAGE.left, 356).lineTo(PAGE.left + WIDTH, 356).lineWidth(0.7).strokeColor(COLORS.line).stroke();
@@ -173,8 +172,26 @@ function drawCheck(doc, check, index, y) {
   return { fits: true, height };
 }
 
+function drawConsentInformation(doc, site, y) {
+  const legacy = site.result.checks.find(check => check.id === 'consentMode');
+  const evidence = printable(site.result.consentMode?.evidence || legacy?.automaticEvidence || legacy?.evidence ||
+    'Für diesen Scan wurde noch keine Consent-Mode-Information erfasst. Bitte erneut scannen.', 800);
+  doc.font('Helvetica').fontSize(8.5);
+  const textHeight = doc.heightOfString(evidence, { width: WIDTH - 28, lineGap: 1.4 });
+  const height = Math.ceil(59 + textHeight);
+  if (y + height > PAGE.bottom) { drawBase(doc, false, site); y = 86; }
+  doc.roundedRect(PAGE.left, y, WIDTH, height, 5).fill(COLORS.evidence);
+  doc.roundedRect(PAGE.left, y, WIDTH, height, 5).lineWidth(0.6).strokeColor(COLORS.line).stroke();
+  doc.font('Helvetica-Bold').fontSize(9).fillColor(COLORS.ink)
+    .text('GOOGLE CONSENT MODE · TECHNISCHE INFORMATION', PAGE.left + 13, y + 12);
+  doc.font('Helvetica').fontSize(8.5).fillColor(COLORS.ink)
+    .text(evidence, PAGE.left + 13, y + 29, { width: WIDTH - 28, lineGap: 1.4 });
+  doc.font('Helvetica').fontSize(7.5).fillColor(COLORS.muted)
+    .text('Ohne Bewertung und ohne Einfluss auf die Gesamtampel.', PAGE.left + 13, y + height - 19);
+}
+
 function createAuditPdf(site) {
-  if (site?.result?.status !== 'complete' || !Array.isArray(site.result.checks) || site.result.checks.length !== CRITERIA.length) {
+  if (site?.result?.status !== 'complete' || !Array.isArray(site.result.checks) || ratedChecks(site.result.checks).length < CRITERIA.length) {
     throw new Error('Für diese Webseite liegt kein vollständiger Scan vor.');
   }
   const checks = CRITERIA.map(([id, label]) => site.result.checks.find(check => check.id === id) || { id, label, status: 'unknown', evidence: 'Nicht geprüft.' });
@@ -199,6 +216,7 @@ function createAuditPdf(site) {
       }
       y += row.height;
     });
+    drawConsentInformation(doc, site, y + 9);
     const range = doc.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       doc.switchToPage(i);

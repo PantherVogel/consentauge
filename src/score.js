@@ -1,9 +1,17 @@
 'use strict';
 
+const CRITERION_IDS = ['trackers', 'banner', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal'];
+const criterionSet = new Set(CRITERION_IDS);
+
+function ratedChecks(checks) {
+  return (checks || []).filter(check => !check.id || criterionSet.has(check.id));
+}
+
 function summarizeChecks(checks) {
+  const rated = ratedChecks(checks);
   const counts = { pass: 0, fail: 0, notice: 0, unknown: 0 };
-  for (const check of checks || []) if (check.status in counts) counts[check.status]++;
-  const total = (checks || []).length;
+  for (const check of rated) if (check.status in counts) counts[check.status]++;
+  const total = rated.length;
   return {
     ...counts,
     score: total && counts.unknown === 0 ? Math.round(100 * counts.pass / total) : null,
@@ -19,4 +27,4 @@ function updateScore(result) {
   return result;
 }
 
-module.exports = { summarizeChecks, updateScore };
+module.exports = { summarizeChecks, updateScore, ratedChecks, CRITERION_IDS };

@@ -106,7 +106,7 @@ test('KI-Zugang bleibt serverseitig; Modellwahl und Zweitprüfung funktionieren 
       assert.equal(JSON.stringify(state).includes('secret-'), false);
       const result = await service.review({ url: 'https://example.com', screenshot: '1234abcd.jpg', checks: [], diagnostics: {} }, { provider, model });
       assert.equal(result.status, 'complete');
-      assert.equal(result.findings.length, 9);
+      assert.equal(result.findings.length, 8);
       assert.equal(result.findings[0].id, 'trackers');
     }
     assert.equal(fs.readFileSync(path.join(dataDir, 'ai-secrets.json'), 'utf8').includes('secret-openai'), true);

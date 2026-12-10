@@ -13,4 +13,7 @@ test('Gesamtampel priorisiert Fehler, offene Punkte und Hinweise', () => {
   result.checks[1].status = 'fail';
   updateScore(result);
   assert.equal(result.overallStatus, 'red');
+  const historical = summarizeChecks([{ id: 'trackers', status: 'pass' }, { id: 'consentMode', status: 'fail' }]);
+  assert.equal(historical.overallStatus, 'green');
+  assert.equal(historical.score, 100);
 });

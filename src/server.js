@@ -11,6 +11,7 @@ const { scanSite, browserPath } = require('./scanner');
 const { createRunManager } = require('./runs');
 const { csvCell } = require('./export');
 const { createAuditPdf } = require('./audit-pdf');
+const { summarizeChecks, ratedChecks, CRITERION_IDS } = require('./score');
 const { associateCompanyName } = require('./company-links');
 const { setManualCheck, clearManualCheck } = require('./manual-checks');
 const { createAiService } = require('./ai');
@@ -46,12 +47,35 @@ async function body(req) {
   return JSON.parse(Buffer.concat(parts).toString('utf8') || '{}');
 }
 
+function normalizedSite(site) {
+  if (site.result?.status !== 'complete' || !Array.isArray(site.result.checks)) return site;
+  const checks = ratedChecks(site.result.checks);
+  const manualChecks = site.manualChecks && Object.fromEntries(
+    Object.entries(site.manualChecks).filter(([criterionId]) => CRITERION_IDS.includes(criterionId))
+  );
+  const previousReview = site.result.aiReview;
+  const historicalReview = previousReview && Array.isArray(previousReview.findings) &&
+    previousReview.findings.some(finding => !CRITERION_IDS.includes(finding.id));
+  const aiReview = historicalReview ? { ...previousReview,
+    findings: previousReview.findings.filter(finding => CRITERION_IDS.includes(finding.id)),
+    summary: 'Historische KI-Zweitprüfung mit früherem Kriterienkatalog; für eine aktuelle Einschätzung erneut scannen.'
+  } : previousReview;
+  const legacyConsent = site.result.checks.find(check => check.id === 'consentMode');
+  const consentMode = site.result.consentMode || (legacyConsent ? {
+    evidence: legacyConsent.automaticEvidence || legacyConsent.evidence || 'Historische Consent-Mode-Beobachtung ohne neue Messung.'
+  } : null);
+  const summary = summarizeChecks(checks);
+  return { ...site, ...(manualChecks ? { manualChecks } : {}), result: {
+    ...site.result, checks, consentMode, aiReview, score: summary.score, overallStatus: summary.overallStatus
+  } };
+}
+
 function publicState() {
   const state = getState();
   const { companyLookupCache, ...visibleState } = state;
   const running = runs.progress();
   return { ...visibleState, companyJobs: state.companyJobs.map(({ companies, ...job }) => job),
-    sites: state.sites.map(site => ({ ...site, excluded: isExcluded(site.url, state.exclusions) })),
+    sites: state.sites.map(site => ({ ...normalizedSite(site), excluded: isExcluded(site.url, state.exclusions) })),
     running: running && { id: running.id, total: running.total, completed: running.completed, current: running.current,
       stopRequested: running.stopRequested, usage: running.usage },
     capabilities: { browser: !!browserPath(), brave: !!process.env.BRAVE_SEARCH_API_KEY }, ai: ai.publicConfig() };
@@ -108,14 +132,15 @@ function denyAuthentication(res) {
 }
 
 function exportData(res, format) {
-  const sites = getState().sites;
+  const sites = getState().sites.map(normalizedSite);
   if (format === 'json') {
     res.writeHead(200, { ...RESPONSE_HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="consentauge-ergebnisse.json"' });
     return res.end(JSON.stringify(sites, null, 2));
   }
-  const ids = ['trackers', 'banner', 'parity', 'disclosure', 'legalLinks', 'legalViews', 'granularity', 'withdrawal', 'consentMode'];
-  const header = ['URL', 'Unternehmen', 'Branche', 'Unternehmensgröße', 'Umsatz', 'Status', 'Geprüft am', 'Erfüllt (von 9)', ...ids];
-  const rows = sites.map(s => [s.url, s.companyNames?.join(', ') || s.name, s.industry, s.size, s.revenue, s.status, s.result?.checkedAt, s.result?.checks?.filter(c => ids.includes(c.id) && c.status === 'pass').length || 0, ...ids.map(k => s.result?.checks?.find(c => c.id === k)?.status || '')]);
+  const header = ['URL', 'Unternehmen', 'Branche', 'Unternehmensgröße', 'Umsatz', 'Status', 'Geprüft am', 'Erfüllt (von 8)', ...CRITERION_IDS, 'Google Consent Mode (Information)'];
+  const rows = sites.map(s => [s.url, s.companyNames?.join(', ') || s.name, s.industry, s.size, s.revenue, s.status, s.result?.checkedAt,
+    s.result?.checks?.filter(c => c.status === 'pass').length || 0,
+    ...CRITERION_IDS.map(k => s.result?.checks?.find(c => c.id === k)?.status || ''), s.result?.consentMode?.evidence || '']);
   res.writeHead(200, { ...RESPONSE_HEADERS, 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="consentauge-ergebnisse.csv"' });
   res.end('\uFEFF' + [header, ...rows].map(row => row.map(csvCell).join(';')).join('\r\n'));
 }
@@ -134,7 +159,7 @@ const server = http.createServer(async (req, res) => {
       const siteId = url.pathname.split('/')[3];
       const site = getState().sites.find(item => item.id === siteId);
       if (!site) return json(res, 404, { error: 'Webseite nicht gefunden.' });
-      if (site.result?.status !== 'complete' || site.result.checks?.length !== 9) {
+      if (site.result?.status !== 'complete' || ratedChecks(site.result.checks).length < CRITERION_IDS.length) {
         return json(res, 409, { error: 'Für diese Webseite liegt kein vollständiger Scan vor.' });
       }
       const pdf = await createAuditPdf(site);

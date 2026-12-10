@@ -6,7 +6,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { randomUUID } = require('node:crypto');
 const { getDomain } = require('tldts');
 const KNOWN_SERVICES = require('./known-services.json').services;
-const { CONSENT_STATE_SCRIPT, googleConsentSignals, evaluateGoogleConsentMode } = require('./consent-adapters');
+const { CONSENT_STATE_SCRIPT, googleConsentSignals, observeGoogleConsentMode } = require('./consent-adapters');
 const { INSPECT_SCRIPT, LEGAL_VISIBILITY_SCRIPT, SETTINGS_SCRIPT, DISCLOSURE_SCRIPT, WITHDRAW_SCRIPT } = require('./page-scripts');
 const { summarizeChecks } = require('./score');
 const { screenshotDir } = require('./store');
@@ -912,7 +912,7 @@ function decisionAfterRetry(first, retry) {
   return { ...combined, worked: null, reason: `Erster Versuch: ${first.reason} Zweiter Versuch: ${retry.reason}` };
 }
 
-function evaluateChecks({ snapshot, initialRequests, initialCookies = [], acceptedRequests = [], initialConsentState, rejectedRequests = [], rejectedCookies = [], settings, settingsOpenedVia, settingsProbeError, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction }) {
+function evaluateChecks({ snapshot, initialRequests, initialCookies = [], rejectedRequests = [], rejectedCookies = [], settings, settingsOpenedVia, settingsProbeError, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction }) {
   const initial = summarizeRequests(initialRequests, snapshot.finalUrl, false, initialCookies);
   const afterReject = summarizeRequests(rejectedRequests, snapshot.finalUrl, true, rejectedCookies);
   const cmpUnobserved = !snapshot.banner && (snapshot.cmpHint || snapshot.frameHint || snapshot.scrollInteractionFailed);
@@ -966,8 +966,6 @@ function evaluateChecks({ snapshot, initialRequests, initialCookies = [], accept
   const withdrawStatus = !interaction || !snapshot.banner ? 'unknown' : withdrawal?.worked ? 'pass' :
     withdrawal?.worked === false ? 'fail' : 'unknown';
   checks.push(check('withdrawal', 'Einwilligung einfach widerrufbar', withdrawStatus, withdrawal?.evidence || (withdrawalLink ? `Link „${withdrawalLink.text}“ ${withdrawalLink.clickable ? 'im Test-Browser anklickbar' : 'vorhanden, aber nicht frei anklickbar'}; Öffnung nach Zustimmung nicht geprüft.` : interaction ? 'Kein Einstellungslink nach Zustimmung verifiziert.' : 'Interaktive Prüfung deaktiviert.')));
-  const consentMode = evaluateGoogleConsentMode({ initialState: initialConsentState, accept, initialRequests, acceptedRequests });
-  checks.push(check('consentMode', 'Google Consent Mode genutzt und aktualisiert', consentMode.status, consentMode.evidence));
   return checks;
 }
 
@@ -1181,9 +1179,10 @@ async function scanSite(url, { interaction = true, signal } = {}) {
       } catch (error) { noteScanException(cdp, `Rechtstext ${kind} prüfen`, error); legalViews[kind] = { status: 'unknown', evidence: `Seite konnte nicht geprüft werden: ${error.message}.` }; }
     }
     const rejectedRequests = reject?.postRequests || [];
-    const checks = evaluateChecks({ snapshot, initialRequests, initialCookies, acceptedRequests, initialConsentState, rejectedRequests, rejectedCookies: reject?.postCookies || [], settings, settingsOpenedVia, settingsProbeError, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction });
+    const checks = evaluateChecks({ snapshot, initialRequests, initialCookies, rejectedRequests, rejectedCookies: reject?.postCookies || [], settings, settingsOpenedVia, settingsProbeError, disclosureProbe, legalViews, accept, reject, withdrawal, withdrawalLink, interaction });
+    const consentMode = observeGoogleConsentMode({ initialState: initialConsentState, accept, initialRequests, acceptedRequests });
     const summary = summarizeChecks(checks);
-    return { url, finalUrl: snapshot.finalUrl, title: snapshot.pageTitle, checkedAt: new Date().toISOString(), checks,
+    return { url, finalUrl: snapshot.finalUrl, title: snapshot.pageTitle, checkedAt: new Date().toISOString(), checks, consentMode,
       screenshot, bannerText: snapshot.bannerText || '', buttons: snapshot.buttons || [],
       diagnostics: { initialTrackingEndpoints: trackingEndpoints(initialRequests), initialTrackingScripts: trackingScriptLoads(initialRequests), initialAdRequests: advertisingEndpoints(initialRequests),
         thirdPartyHosts: thirdPartyHosts(initialRequests, snapshot.finalUrl),

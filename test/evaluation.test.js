@@ -11,7 +11,7 @@ test('zweiter Ablehnungsversuch behält beobachtete Anfragen und Cookies aus bei
   assert.deepEqual(result.postRequests, ['https://ads.example/a', 'https://ads.example/b']);
   assert.deepEqual(result.postCookies.map(cookie => cookie.name), ['_ga', '_fbp']);
 });
-const { sameDecision, googleConsentSignals, evaluateGoogleConsentMode } = require('../src/consent-adapters');
+const { sameDecision, googleConsentSignals, observeGoogleConsentMode } = require('../src/consent-adapters');
 
 test('CMP-Adapter vergleicht Entscheidungen statt wechselnder Consent-IDs', () => {
   assert.equal(sameDecision({ fingerprint: 'a', adapters: { cookiebot: { marketing: false, statistics: false } } },
@@ -126,7 +126,7 @@ test('Zeitlimit in der interaktiven Prüfung macht abhängige Befunde unklar', (
   initialRequests: [], legalViews: {}, interaction: true,
   accept: { worked: null, reason: 'Zeitüberschreitung' }, reject: { worked: null, reason: 'Zeitüberschreitung' },
   settingsProbeError: 'Runtime.evaluate: Zeitüberschreitung' });
-  assert.equal(checks.find(check => check.id === 'consentMode').status, 'unknown');
+  assert.equal(checks.some(check => check.id === 'consentMode'), false);
   assert.match(checks.find(check => check.id === 'granularity').evidence, /Zeitüberschreitung/);
 });
 
@@ -224,14 +224,14 @@ test('bekannte Marketing-Skripte werden als Skriptabrufe und nicht als Tracking-
   assert.match(tracker.evidence, /Event nicht belegt/);
 });
 
-test('Google Fonts und CDNs ergeben Hinweise; unbekannte Hosts bleiben unklar', () => {
+test('Google Fonts ist rot; andere CDNs ergeben Hinweise; unbekannte Hosts bleiben unklar', () => {
   const requests = ['https://www.example.de/', 'https://cdn.example.de/app.js', 'https://fonts.googleapis.com/css2?family=Roboto'];
   assert.deepEqual(thirdPartyHosts(requests, 'https://www.example.de/'), ['fonts.googleapis.com']);
   const checks = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.example.de/' },
     initialRequests: requests, legalViews: {}, interaction: false });
   const tracker = checks.find(item => item.id === 'trackers');
-  assert.equal(tracker.status, 'notice');
-  assert.match(tracker.evidence, /Google Fonts — Schriften von Google geladen/);
+  assert.equal(tracker.status, 'fail');
+  assert.match(tracker.evidence, /Google Fonts — Google Fonts vor Einwilligung geladen/);
   const cdn = evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.example.de/' },
     initialRequests: ['https://cdn.jsdelivr.net/npm/x.js'], legalViews: {}, interaction: false }).find(item => item.id === 'trackers');
   assert.equal(cdn.status, 'notice');
@@ -265,7 +265,7 @@ test('Bot-Schutz wird als blockierter Scan statt als CMP-Verstoß erkannt', () =
   assert.equal(challengeReason({ banner: true, pageTitle: 'Human Verification' }, 200), '');
 });
 
-test('neun Kriterien trennen Auffälligkeit und manuelle Nachprüfung', () => {
+test('acht Kriterien trennen Auffälligkeit und manuelle Nachprüfung', () => {
   const button = { rect: { width: 150, height: 40 }, fontSize: 14, opacity: 1, background: 'rgb(50, 50, 200)' };
   const checks = evaluateChecks({
     snapshot: { banner: true, element: { tag: 'DIV', id: 'cookie-banner' }, accept: button,
@@ -277,10 +277,10 @@ test('neun Kriterien trennen Auffälligkeit und manuelle Nachprüfung', () => {
     accept: { worked: true, reason: 'ok' }, reject: { worked: true, reason: 'ok' },
     withdrawal: { worked: true, evidence: 'ok' }, interaction: true
   });
-  assert.equal(checks.length, 9);
+  assert.equal(checks.length, 8);
   const status = Object.fromEntries(checks.map(c => [c.id, c.status]));
   assert.equal(status.trackers, 'fail');
-  assert.equal(status.consentMode, 'unknown');
+  assert.equal(status.consentMode, undefined);
   assert.equal(status.parity, 'notice');
   assert.match(checks.find(c => c.id === 'parity').evidence, /optisch stärker hervorgehoben/);
   assert.equal(status.legalLinks, 'fail');
@@ -315,22 +315,24 @@ test('CMP-Anfragen allein bleiben grün; GA-Collect vor Zustimmung ist rot', () 
   assert.equal(analytics.find(check => check.id === 'trackers').status, 'fail');
 });
 
-test('Consent Mode braucht nachweisbaren Standardzustand und Zustimmungs-Update', () => {
+test('Consent Mode dokumentiert Signale ohne Bewertungsstatus', () => {
   const before = { googleConsentHistory: { defaultSeen: true, defaults: { ad_storage: false, analytics_storage: false } } };
   const accepted = { dismissed: true, consentState: { googleConsentHistory: { defaultSeen: true, updateSeen: true,
     updates: { ad_storage: true, analytics_storage: true } } } };
-  assert.equal(evaluateGoogleConsentMode({ initialState: before, accept: accepted }).status, 'pass');
-  assert.equal(evaluateGoogleConsentMode({ initialState: { googleConsentHistory: { ...before.googleConsentHistory,
-    updateSeen: true, updates: { ad_storage: true, analytics_storage: true } } }, accept: accepted }).status, 'unknown');
+  const updated = observeGoogleConsentMode({ initialState: before, accept: accepted });
+  assert.match(updated.evidence, /Standardzustand und Aktualisierung/);
+  assert.equal(Object.hasOwn(updated, 'status'), false);
+  assert.match(observeGoogleConsentMode({ initialState: { googleConsentHistory: { ...before.googleConsentHistory,
+    updateSeen: true, updates: { ad_storage: true, analytics_storage: true } } }, accept: accepted }).evidence, /nicht beobachtet/);
   const requests = ['https://www.google-analytics.com/g/collect?gcs=G100'];
-  assert.equal(evaluateGoogleConsentMode({ initialRequests: requests, acceptedRequests: [
-    'https://www.google-analytics.com/g/collect?gcs=G111'], accept: { dismissed: true } }).status, 'pass');
-  assert.equal(evaluateGoogleConsentMode({ initialRequests: requests, accept: { dismissed: true } }).status, 'unknown');
-  assert.equal(evaluateGoogleConsentMode({ initialRequests: [
-    'https://www.google-analytics.com/g/collect?gcd=11r1r1r1r5'], accept: { dismissed: true } }).status, 'fail');
-  assert.equal(evaluateGoogleConsentMode({ initialRequests: [
-    'https://www.google-analytics.com/g/collect?gcs=G111'] }).status, 'fail');
-  assert.equal(evaluateGoogleConsentMode({ initialRequests: ['https://app.usercentrics.eu/browser-ui/latest/bundle.js'] }).status, 'unknown');
+  assert.match(observeGoogleConsentMode({ initialRequests: requests, acceptedRequests: [
+    'https://www.google-analytics.com/g/collect?gcs=G111'], accept: { dismissed: true } }).evidence, /denied zu granted/);
+  assert.match(observeGoogleConsentMode({ initialRequests: requests, accept: { dismissed: true } }).evidence, /nicht nachgewiesen/);
+  assert.match(observeGoogleConsentMode({ initialRequests: [
+    'https://www.google-analytics.com/g/collect?gcd=11r1r1r1r5'], accept: { dismissed: true } }).evidence, /verwertbares gcs-Signal/);
+  assert.match(observeGoogleConsentMode({ initialRequests: [
+    'https://www.google-analytics.com/g/collect?gcs=G111'] }).evidence, /Vor der Entscheidung/);
+  assert.match(observeGoogleConsentMode({ initialRequests: ['https://app.usercentrics.eu/browser-ui/latest/bundle.js'] }).evidence, /nicht erfasst/);
 });
 
 test('Fehlender Widerrufslink nach dem Akzeptieren ist nicht erfüllt', () => {
@@ -443,15 +445,15 @@ test('weitere deutsche Ablehnen-Beschriftungen werden erkannt', () => {
   }
 });
 
-test('Consent Mode ist grün, wenn nach getesteter Zustimmung keine Google-Messdienste laden', () => {
-  const consentMode = accept => evaluateChecks({ snapshot: { banner: true, element: { tag: 'DIV' }, finalUrl: 'https://www.example.de/' },
+test('Consent Mode ohne Google-Messdienste bleibt reine Beobachtung', () => {
+  const consentMode = accept => observeGoogleConsentMode({
     initialRequests: ['https://fonts.googleapis.com/css2?family=Roboto'], acceptedRequests: ['https://www.example.de/app.js'],
-    legalViews: {}, interaction: true, accept }).find(check => check.id === 'consentMode');
+    accept });
   const tested = consentMode({ worked: true, dismissed: true, reason: 'ok' });
-  assert.equal(tested.status, 'pass');
-  assert.match(tested.evidence, /nicht erforderlich/);
-  assert.equal(consentMode({ worked: null, reason: 'Zeitüberschreitung' }).status, 'unknown');
+  assert.equal(Object.hasOwn(tested, 'status'), false);
+  assert.match(tested.evidence, /Keine Google-Messdienste/);
+  assert.match(consentMode({ worked: null, reason: 'Zeitüberschreitung' }).evidence, /nicht erfasst/);
   // Usercentrics sendet nach der Zustimmung ein Update mit lauter false, obwohl keine Google-Tags eingebunden sind (emilfreydigital.ch).
-  assert.equal(consentMode({ worked: true, dismissed: true, reason: 'ok', consentState: { googleConsentHistory: {
-    defaultSeen: false, updateSeen: true, updates: { ad_storage: false, analytics_storage: false } } } }).status, 'pass');
+  assert.match(consentMode({ worked: true, dismissed: true, reason: 'ok', consentState: { googleConsentHistory: {
+    defaultSeen: false, updateSeen: true, updates: { ad_storage: false, analytics_storage: false } } } }).evidence, /Keine Google-Messdienste/);
 });

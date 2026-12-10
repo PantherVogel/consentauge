@@ -137,7 +137,7 @@ function googleConsentSignals(requests) {
   return found;
 }
 
-function evaluateGoogleConsentMode({ initialState, accept, initialRequests = [], acceptedRequests = [] } = {}) {
+function observeGoogleConsentMode({ initialState, accept, initialRequests = [], acceptedRequests = [] } = {}) {
   const before = accept?.consentBefore?.googleConsentHistory || initialState?.googleConsentHistory;
   const initial = initialState?.googleConsentHistory;
   const after = accept?.consentState?.googleConsentHistory;
@@ -145,28 +145,28 @@ function evaluateGoogleConsentMode({ initialState, accept, initialRequests = [],
   const afterSignals = googleConsentSignals(acceptedRequests).filter(item => item.gcs && item.adStorage !== 'unknown');
   if ([...Object.values(initial?.defaults || {}), ...Object.values(before?.defaults || {})].some(value => value === true) || beforeSignals.some(item =>
     item.adStorage === 'granted' || item.analyticsStorage === 'granted')) return {
-    status: 'fail', evidence: 'Google Consent Mode meldet bereits vor einer Entscheidung einen gewährten optionalen Consent-Zustand.' };
+    evidence: 'Vor der Entscheidung wurde ein gewährter optionaler Google-Consent-Zustand beobachtet.' };
   const changedByCommand = after?.updateSeen && Object.keys(after.updates || {}).some(key =>
     before?.defaults?.[key] === false && before?.updates?.[key] !== true && after.updates[key] === true);
   const changedOnWire = beforeSignals.some(first => afterSignals.some(last =>
     first.adStorage === 'denied' && last.adStorage === 'granted' ||
     first.analyticsStorage === 'denied' && last.analyticsStorage === 'granted'));
   if (changedByCommand && (before?.defaultSeen || after?.defaultSeen)) return {
-    status: 'pass', evidence: 'Google Consent Mode: Standardzustand und Aktualisierung nach Zustimmung in der Data Layer beobachtet.' };
-  if (changedOnWire) return { status: 'pass', evidence: 'Google Consent Mode: Einwilligungssignal in Google-Anfragen wechselte nach Zustimmung von denied zu granted.' };
+    evidence: 'Google Consent Mode: Standardzustand und Aktualisierung nach Zustimmung in der Data Layer beobachtet.' };
+  if (changedOnWire) return { evidence: 'Google Consent Mode: Einwilligungssignal in Google-Anfragen wechselte nach Zustimmung von denied zu granted.' };
   const googleMeasurement = [...initialRequests, ...acceptedRequests].some(request => {
     try { const url = new URL(request); return /(^|\.)(google-analytics\.com|analytics\.google\.com|googleadservices\.com|doubleclick\.net)$/.test(url.hostname) ||
       /(^|\.)(googletagmanager\.com)$/.test(url.hostname) && /\/gtag\/js/.test(url.pathname); } catch { return false; }
   });
-  // Manche CMPs (z. B. Usercentrics) senden ein Consent-Update auch ohne Google-Dienste; erst ein Standardzustand deutet auf eingebundene Google-Tags.
+  // Manche CMPs (z. B. Usercentrics) senden ein Consent-Update auch ohne Google-Dienste.
   const defaultSeen = [initial, before, after].some(history => history?.defaultSeen);
-  if (!googleMeasurement && !defaultSeen && accept?.dismissed) return { status: 'pass', evidence: 'Keine Google-Messdienste vor oder nach der Zustimmung beobachtet; Google Consent Mode ist hier nicht erforderlich.' };
-  if (!googleMeasurement && accept?.dismissed) return { status: 'unknown', evidence: 'Ein Consent-Mode-Standardzustand ist gesetzt, aber vor und nach der Zustimmung wurden keine Google-Messdienste beobachtet.' };
-  if (!googleMeasurement) return { status: 'unknown', evidence: 'Keine Google-Messdienste vor der Entscheidung beobachtet; ob sie nach einer Zustimmung geladen werden, wurde nicht getestet.' };
-  if (!accept?.dismissed) return { status: 'unknown', evidence: 'Google-Messdienste beobachtet; eine Zustimmung und anschließende Aktualisierung konnten nicht zuverlässig getestet werden.' };
+  if (!googleMeasurement && !defaultSeen && accept?.dismissed) return { evidence: 'Keine Google-Messdienste vor oder nach der Zustimmung beobachtet; kein Consent-Mode-Standardzustand erfasst.' };
+  if (!googleMeasurement && accept?.dismissed) return { evidence: 'Ein Consent-Mode-Standardzustand ist gesetzt; Google-Messdienste wurden vor und nach der Zustimmung nicht beobachtet.' };
+  if (!googleMeasurement) return { evidence: 'Keine Google-Messdienste vor der Entscheidung beobachtet; ein Verhalten nach Zustimmung wurde nicht erfasst.' };
+  if (!accept?.dismissed) return { evidence: 'Google-Messdienste beobachtet; eine Änderung nach Zustimmung konnte nicht aufgezeichnet werden.' };
   if (!before?.defaultSeen && !after?.defaultSeen && !beforeSignals.length && !afterSignals.length) return {
-    status: 'fail', evidence: 'Google-Messdienste beobachtet, aber weder ein Consent-Mode-Standardzustand noch ein verwertbares gcs-Signal gefunden.' };
-  return { status: 'unknown', evidence: 'Google Consent Mode erkennbar, aber eine Aktualisierung nach Zustimmung wurde weder in der Data Layer noch in vergleichbaren Google-Anfragen nachgewiesen.' };
+    evidence: 'Google-Messdienste beobachtet; weder ein Consent-Mode-Standardzustand noch ein verwertbares gcs-Signal erfasst.' };
+  return { evidence: 'Consent-Mode-Signale erkennbar; eine Aktualisierung nach Zustimmung wurde im Beobachtungsfenster nicht nachgewiesen.' };
 }
 
-module.exports = { CONSENT_STATE_SCRIPT, sameDecision, googleConsentSignals, evaluateGoogleConsentMode };
+module.exports = { CONSENT_STATE_SCRIPT, sameDecision, googleConsentSignals, observeGoogleConsentMode };
