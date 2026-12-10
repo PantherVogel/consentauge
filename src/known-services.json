@@ -9,7 +9,7 @@
     { "name": "Hotjar", "domains": ["hotjar.com"], "category": "Session Replay", "level": "fail", "type": "Analyse-/Werbedienst kontaktiert" },
     { "name": "TikTok", "domains": ["tiktok.com"], "category": "Ad Motivated Tracking", "level": "fail", "type": "Analyse-/Werbedienst kontaktiert" },
     { "name": "Klaviyo", "domains": ["klaviyo.com"], "category": "Third-Party Analytics Marketing", "level": "fail", "type": "Marketingdienst kontaktiert" },
-    { "name": "Google Fonts", "domains": ["fonts.googleapis.com", "fonts.gstatic.com"], "category": "CDN", "level": "fail", "type": "Schriften vor Einwilligung von Google geladen (IP-Adresse an Google übermittelt)" },
+    { "name": "Google Fonts", "domains": ["fonts.googleapis.com", "fonts.gstatic.com"], "category": "CDN", "level": "notice", "type": "Schriften von Google geladen; mögliche IP-Übermittlung, kein Tracking-Event belegt" },
     { "name": "Cloudflare CDN", "domains": ["cdnjs.cloudflare.com"], "category": "CDN", "level": "notice", "type": "CDN-Ressource geladen; kein Tracking-Event belegt" },
     { "name": "jsDelivr", "domains": ["cdn.jsdelivr.net"], "category": "CDN", "level": "notice", "type": "CDN-Ressource geladen; kein Tracking-Event belegt" },
     { "name": "unpkg", "domains": ["unpkg.com"], "category": "CDN", "level": "notice", "type": "CDN-Ressource geladen; kein Tracking-Event belegt" },

@@ -69,6 +69,7 @@ test('Usercentrics v3: Dienste-Liste, Kategorien und Sticky-Button werden erkann
       const checks = Object.fromEntries(result.checks.map(check => [check.id, check]));
       assert.equal(checks.disclosure.status, 'pass', checks.disclosure.evidence);
       assert.match(checks.disclosure.evidence, /Services mit 2 Einträgen/);
+      assert.equal(checks.granularity.status, 'pass', checks.granularity.evidence);
       assert.equal(checks.withdrawal.status, 'pass', checks.withdrawal.evidence);
       assert.match(checks.withdrawal.evidence, /Privatsphäre-Einstellungen/);
     } finally { await new Promise(resolve => server.close(resolve)); }

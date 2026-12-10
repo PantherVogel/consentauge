@@ -55,6 +55,22 @@ module.exports = `(() => {
   const usercentricsRoot = document.querySelector('#usercentrics-root');
   const nodes = usercentricsRoot?.children.length ? [usercentricsRoot, ...all(usercentricsRoot)] : all(document);
   const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 5 && r.height > 5 && s.display !== 'none' && s.visibility !== 'hidden' && !el.closest('[inert],[aria-hidden="true"]'); };
+  const ucV3Tabs = nodes.filter(el => el.matches('[role="tab"][aria-controls="categoriesPanel"],[role="tab"][aria-controls="servicesPanel"]') && visible(el));
+  if (ucV3Tabs.length === 2) {
+    const panel = nodes.find(el => ['categoriesPanel', 'servicesPanel'].includes(el.id) && visible(el));
+    if (panel) {
+      const prefix = panel.id === 'categoriesPanel' ? 'uc-category-' : 'uc-service-';
+      const switches = all(panel).filter(el => el.matches('[role="switch"],input[type="checkbox"]') && el.id.startsWith(prefix) &&
+        !el.disabled && el.getAttribute('aria-disabled') !== 'true' && visible(el));
+      if (switches.length) {
+        const label = el => (el.getAttribute('aria-label') || el.closest('label')?.innerText || el.parentElement?.innerText || el.id).trim();
+        return { text: (panel.innerText || '').slice(0, 20000), controls: switches.map(label),
+          categoryCount: panel.id === 'categoriesPanel' ? switches.length : 0,
+          serviceCount: panel.id === 'servicesPanel' ? switches.length : 0,
+          preselected: switches.filter(el => selected(el) && optional(label(el))).map(label) };
+      }
+    }
+  }
   const detailFields = nodes.filter(el => el.matches('fieldset') && visible(el) && el.querySelector('legend') &&
     [...el.querySelectorAll('button')].some(button => visible(button) && /^(?:details(?: anzeigen| verbergen)?|show details|hide details|view details)$/i.test((button.innerText || '').trim())));
   if (detailFields.length) {
